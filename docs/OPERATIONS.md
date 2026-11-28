@@ -121,8 +121,8 @@ The 20261009_display_replenishment migration adds an AFTER INSERT trigger on qui
 
 The normal path is automatic:
 
-1. The coverage controller scans existing non-mastered meanings against the user's current learning level and current quality policy.
-2. It creates or revives one durable job for each missing target.
+1. As of 2026-11-28 the production server leaves the full-library coverage controller stopped, including at startup. Health should show `questionCoverage.running: false` and `lastAttemptAt: null`. Display-triggered replenishment and the durable generation worker remain active; pre-existing gaps without a new event may persist until a separately authorized reconciliation.
+2. The display trigger requests a durable job for the affected meaning through the existing enqueue RPC.
 3. Workers lease jobs fairly across users, checkpoint valid stages, publish a complete pair atomically, and retry failures with bounded backoff.
 4. A target leaves automatic work only when it is ready, mastered, or deleted.
 

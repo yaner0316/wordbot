@@ -1049,7 +1049,7 @@ function startServer(port = PORT, options = {}) {
             });
             state.runtime = runtime;
             if (runtime.worker.start()) state.workerStartedAt = state.workerHealthNow();
-            if (runtime.coverageController?.start) runtime.coverageController.start();
+            // Display events enqueue replacements directly. Keep the full-library scan off.
         } catch (error) {
             state.workerLastError = 'question_generation_worker_start_failed';
             console.error('[question_generation_worker]', state.workerLastError);

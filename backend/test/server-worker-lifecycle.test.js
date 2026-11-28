@@ -36,7 +36,7 @@ test('server starts and stops the durable question-generation worker with its li
     assert.deepEqual(events, ['start', 'stop']);
 });
 
-test('server starts and stops the coverage controller with the generation worker', async t => {
+test('server starts the generation worker without scheduling the full coverage scan', async t => {
     const { startServer } = require('../server');
     const events = [];
     const runtime = {
@@ -58,11 +58,11 @@ test('server starts and stops the coverage controller with the generation worker
         if (server.listening) await new Promise(resolve => server.close(resolve));
     });
     await new Promise(resolve => server.once('listening', resolve));
-    assert.deepEqual(events, ['worker:start', 'coverage:start']);
+    assert.deepEqual(events, ['worker:start']);
 
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(events, ['worker:start', 'coverage:start', 'coverage:stop', 'worker:stop']);
+    assert.deepEqual(events, ['worker:start', 'coverage:stop', 'worker:stop']);
 });
 
 test('server health exposes safe coverage progress without target identities', async t => {
