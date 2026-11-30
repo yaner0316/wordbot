@@ -134,6 +134,42 @@ test('child login rate limit returns a generic 429 before the account adapter is
     assert.equal(calls.length, ACCOUNT_FAILURE_LIMIT);
 });
 
+test('a verified password reset unlocks only the affected child login immediately', async () => {
+    let password = 'original';
+    const app = createApp({
+        submitAnswers: async () => ({}),
+        authRateLimiter: createAuthRateLimiter({ now: () => 0 }),
+        loginUser: async input => {
+            if (input.password !== password) throw new Error('invalid credentials');
+            return { user: input.username };
+        },
+        resetChildPassword: async input => {
+            if (input.parentPassword !== 'verified-parent') throw new Error('invalid parent credentials');
+            password = input.newPassword;
+            return { ok: true, user: 'Student' };
+        },
+    });
+    await withServer(app, async base => {
+        const post = (path, body) => fetch(base + '/api/auth/' + path, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        const login = (username, password) => post('login', { username, password });
+        const reset = parentPassword => post('parent/reset-child-password', {
+            user: 'Student', parentUsername: 'parent', parentPassword, newPassword: 'updated',
+        });
+        for (const username of ['student', 'other']) {
+            for (let attempt = 0; attempt < ACCOUNT_FAILURE_LIMIT; attempt++) {
+                assert.equal((await login(username, 'incorrect')).status, 400);
+            }
+        }
+        assert.equal((await reset('incorrect')).status, 400);
+        assert.equal((await login('student', 'original')).status, 429);
+        assert.equal((await reset('verified-parent')).status, 200);
+        assert.equal((await login('student', 'updated')).status, 200);
+        assert.equal((await login('other', 'updated')).status, 429);
+    });
+});
+
 test('all protected auth routes are checked before their account adapters', async () => {
     const checks = [];
     const adapterCalls = [];

@@ -12,6 +12,8 @@ Execution evidence and remaining work: [implementation plan](plans/2026-11-14-qu
 
 Successful non-registration authentication refunds only that request's IP attempt. Failed and in-flight attempts retain the shared 20-attempt / 15-minute IP budget, and five credential failures still block the same route/account for 15 minutes. Registration keeps its original limits. A successful request cannot clear another request's IP history. Rate-limit responses keep HTTP 429 and Retry-After and show a Chinese wait duration.
 
+A successful parent password reset also clears the affected child's login failure counter after the new password has been saved. Failed resets preserve the lockout. The shared IP budget still applies.
+
 Limiter state is process-local and expires automatically; a normal backend release starts with empty counters. No password or learner-data changes are needed. Verify the affected user can log in after release; health alone does not establish recovery.
 
 ## Generation throughput repair (2026-11-16)

@@ -115,8 +115,12 @@ function createAuthRateLimiter({ now = () => Date.now(), maxKeys = DEFAULT_MAX_K
         entries.set(key, [...active, currentNow]);
     }
 
-    function recordSuccess(request) {
+    function clearAccountFailures(request) {
         entries.delete(keyFor(request).account);
+    }
+
+    function recordSuccess(request) {
+        clearAccountFailures(request);
         const attempt = pendingAttempts.get(request);
         pendingAttempts.delete(request);
         if (!attempt?.refundable) return;
@@ -130,6 +134,7 @@ function createAuthRateLimiter({ now = () => Date.now(), maxKeys = DEFAULT_MAX_K
 
     return {
         consume,
+        clearAccountFailures,
         recordFailure,
         recordSuccess,
         getStats() {

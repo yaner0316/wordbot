@@ -313,7 +313,11 @@ function createApp({
                 route: 'parent-reset',
                 account: `${user || ''}:${parentUsername || ''}`,
                 recordCredentialFailure: true,
-                action: () => resetChildPassword({ user, parentUsername, parentPassword, newPassword }),
+                action: async () => {
+                    const result = await resetChildPassword({ user, parentUsername, parentPassword, newPassword });
+                    authRateLimiter.clearAccountFailures({ route: 'child-login', account: result.user });
+                    return result;
+                },
             });
         });
     }
