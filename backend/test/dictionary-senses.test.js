@@ -102,3 +102,18 @@ test('sense lookup retains distinct real example sentences and rejects a missing
   assert.equal(senses[1].example, 'I take care of the paperwork before lunch.');
   assert.equal(senses[2].example, undefined);
 });
+
+test('a phrasal verb becomes a phrase sense instead of being dropped', () => {
+    assert.deepEqual(normalizeDictionarySenses([
+        { partOfSpeech: 'phrasal verb', definition: 'to look after someone', cnMeaning: '照顾' },
+    ]), [{ partOfSpeech: 'phrase', definition: 'to look after someone', cnMeaning: '照顾' }]);
+});
+
+test('take care of yields selectable senses when the model calls it a phrasal verb', async () => {
+    const senses = await lookupDictionarySenses('take care of', { request: async () => JSON.stringify([
+        { partOfSpeech: 'phrasal verb', definition: 'to look after someone', cnMeaning: '照顾' },
+        { partOfSpeech: 'phrasal verb', definition: 'to deal with a task', cnMeaning: '处理' },
+    ]) });
+    assert.deepEqual(senses.map(sense => sense.cnMeaning), ['照顾', '处理']);
+    assert.ok(senses.every(sense => sense.partOfSpeech === 'phrase'));
+});
