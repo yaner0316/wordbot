@@ -2,6 +2,14 @@
 
 const { requestChineseSenses } = require('./supabase-translations');
 
+const POS_PATTERN = /^(noun|verb|adjective|adverb|preposition|pronoun|conjunction|interjection|determiner|phrase)$/;
+const POS_ALIASES = Object.freeze({
+    'phrasal verb': 'phrase',
+    'phrasal-verb': 'phrase',
+    'verb phrase': 'phrase',
+    'noun phrase': 'phrase',
+});
+
 function normalizeLookupWord(value) {
     const word = String(value || '').trim().toLowerCase();
     if (!/^[a-z]+(?:[ '-][a-z]+)*$/.test(word)) throw new Error('DICTIONARY_WORD_REQUIRED');
@@ -15,7 +23,8 @@ function normalizeDictionarySenses(entries, word = '') {
     for (const entry of Array.isArray(entries) ? entries : []) {
         const cnMeaning = String(entry?.cnMeaning || '').trim();
         const definition = String(entry?.definition || '').trim();
-        const partOfSpeech = String(entry?.partOfSpeech || '').trim();
+        const partOfSpeech = String(entry?.partOfSpeech || '').trim().toLowerCase();
+        const pos = POS_ALIASES[partOfSpeech] || partOfSpeech;
         const usageNote = String(entry?.usageNote || '').trim();
         const example = String(entry?.example || '').trim();
         const exampleCN = String(entry?.exampleCN || '').trim();
@@ -24,13 +33,13 @@ function normalizeDictionarySenses(entries, word = '') {
             && !/[<>\u3400-\u9fff]/.test(example) && /[\u3400-\u9fff]/.test(exampleCN)
             && exampleCN.length <= 180 && !/[<>]/.test(exampleCN)
             && (!target || (` ${example.toLowerCase().replace(/[^a-z '-]/g,' ').replace(/\s+/g,' ')} `).includes(` ${target} `));
-        const definitionKey = `${partOfSpeech}:${definition.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
+        const definitionKey = `${pos}:${definition.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
         if (!/^[\u3400-\u9fff，、；（）·]{1,20}$/.test(cnMeaning) || !definition || definition.length > 280 || seen.has(cnMeaning)) continue;
-        if (!/^(noun|verb|adjective|adverb|preposition|pronoun|conjunction|interjection|determiner|phrase)$/.test(partOfSpeech)) continue;
+        if (!POS_PATTERN.test(pos)) continue;
         if (seenDefinitions.has(definitionKey)) continue;
         seen.add(cnMeaning);
         seenDefinitions.add(definitionKey);
-        senses.push({ partOfSpeech, definition, cnMeaning,
+        senses.push({ partOfSpeech: pos, definition, cnMeaning,
             ...(/^[\u3400-\u9fff，。、“”；：（）·？！\s]{1,60}$/.test(usageNote) ? { usageNote } : {}),
             ...(hasExample ? {example,exampleCN} : {}),
         });
