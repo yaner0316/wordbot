@@ -2502,6 +2502,24 @@ test('correct cache answer promotes the reserved next-day variant and retires th
     assert.equal(client.db.question_cache.find(row => row.id === 'cache-b').cache_state, 'active');
     assert.equal(client.db.question_cache.find(row => row.id === 'cache-b').available_from, null);
 });
+test('a ten-question paper with no due variants checks the cache in two reads', async () => {
+    const current = Array.from({ length: 10 }, () => ({
+        id: crypto.randomUUID(), word_id: crypto.randomUUID(), user_id: 'user-1',
+        round_type: 'primary', cache_state: 'active',
+    }));
+    const client = createFakeSupabase({
+        users: [{ id: 'user-1', username: 'student', username_key: 'student' }],
+        question_cache: current,
+    });
+    await createSupabaseDataAdapter(client).applyQuizCacheLifecycle({
+        userId: 'student',
+        questions: current.map(row => ({ cacheRecordId: row.id })),
+        results: current.map(() => ({ correct: true })),
+    });
+    assert.equal(client.readOperations.filter(op => op.table === 'question_cache').length, 2);
+    assert.ok(client.db.question_cache.every(row => row.cache_state === 'active'));
+});
+
 test('correct cache answer does not promote a reserved variant before its availability time', async () => {
     const client = createFakeSupabase({
         users: [{ id: 'user-1', username: 'qiuqiu', username_key: 'qiuqiu', learning_level: MIDDLE }],

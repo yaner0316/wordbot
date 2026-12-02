@@ -2645,38 +2645,56 @@ async function createReviewRoundWithLock(client, input) {
 }
 
 async function applyQuizCacheLifecycleWithClient(client, { userId, questions = [], results = [] } = {}) {
+    const items = questions.slice(0, results.length).map((question, index) => ({
+        cacheId: question?.cacheRecordId,
+        correct: String(results[index]?.correct) === 'true',
+        retry: results[index]?.correct === false && question?.selectedSenseFlow,
+    })).filter(item => item.cacheId && (item.correct || item.retry));
+    if (!items.length) return { updated: true };
     const user = await requireUserByUsername(client, userId);
-    for (let index = 0; index < Math.min(questions.length, results.length); index++) {
-        const question = questions[index];
-        const result = results[index];
-        const cacheId = question?.cacheRecordId;
-        if (!cacheId) continue;
-        const current = await resolveCacheRow(client, cacheId);
-        if (result?.correct === false && question?.selectedSenseFlow) {
+    const ids = [...new Set(items.map(item => item.cacheId).filter(isUuid))];
+    const currentById = new Map();
+    if (ids.length) {
+        const { data, error } = await client.from('question_cache').select('id,word_id')
+            .eq('user_id', user.id).in('id', ids);
+        ensureNoError(error, 'applyQuizCacheLifecycle.current');
+        for (const row of data) currentById.set(row.id, row);
+    }
+    for (const { cacheId } of items) {
+        if (currentById.has(cacheId)) continue;
+        const row = await resolveCacheRow(client, cacheId);
+        if (row.user_id !== user.id) throw new Error('QUESTION_CACHE_NOT_FOUND');
+        currentById.set(cacheId, row);
+    }
+    const correctWordIds = [...new Set(items.filter(item => item.correct).map(item => currentById.get(item.cacheId).word_id))];
+    const reservedByWord = new Map();
+    if (correctWordIds.length) {
+        const now = new Date().toISOString();
+        const rows = await fetchAllRows(() => client.from('question_cache').select('id,word_id')
+            .eq('user_id', user.id).in('word_id', correctWordIds).eq('round_type', 'primary')
+            .eq('cache_state', 'reserved_next_day').lte('available_from', now)
+            .order('available_from').order('id'), 'applyQuizCacheLifecycle.findReserved');
+        for (const row of rows) {
+            if (!reservedByWord.has(row.word_id)) reservedByWord.set(row.word_id, []);
+            reservedByWord.get(row.word_id).push(row);
+        }
+    }
+    for (const { cacheId, retry } of items) {
+        const current = currentById.get(cacheId);
+        if (retry) {
             const { error: retireError } = await client.from('question_cache').update({ cache_state: 'retired' }).eq('id', current.id);
             ensureNoError(retireError, 'applyQuizCacheLifecycle.retireSelectedSenseRetry');
             await enqueueQuestionGenerationJobWithConfirmation(client, { userId: user.id, wordId: current.word_id, reason: 'selected_sense_retry' });
             continue;
         }
-        if (String(result?.correct) !== 'true') continue;
-        const { data: reserved, error: reservedError } = await client
-            .from('question_cache')
-            .select('*')
-            .eq('user_id', user.id)
-            .eq('word_id', current.word_id)
-            .eq('round_type', 'primary')
-            .eq('cache_state', 'reserved_next_day')
-            .lte('available_from', new Date().toISOString())
-            .order('available_from', { ascending: true })
-            .limit(1)
-            .maybeSingle();
-        ensureNoError(reservedError, 'applyQuizCacheLifecycle.findReserved');
+        const reserved = reservedByWord.get(current.word_id)?.shift();
         if (!reserved) continue;
-        const { error: promoteError } = await client
+        const { data: promoted, error: promoteError } = await client
             .from('question_cache')
             .update({ cache_state: 'active', available_from: null })
-            .eq('id', reserved.id);
+            .eq('id', reserved.id).eq('cache_state', 'reserved_next_day').select('id').maybeSingle();
         ensureNoError(promoteError, 'applyQuizCacheLifecycle.promoteReserved');
+        if (!promoted) continue;
         const { error: retireError } = await client
             .from('question_cache')
             .update({ cache_state: 'retired' })

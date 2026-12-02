@@ -3,6 +3,37 @@ const assert = require('node:assert/strict');
 
 const { submitQuizWithDataSource } = require('../quiz-adapter');
 
+test('a formal submission overlaps independent mastery writes and waits for all of them', async () => {
+    const words = Array.from({ length: 10 }, (_, i) => ({ id: 'word-' + i, word: 'word' + i }));
+    const questions = words.map(row => ({
+        record_id: row.id, meaningId: row.id, word: row.word, type: 1,
+        options: ['A. one', 'B. two', 'C. three', 'D. four'], answer: 'A',
+        source: 'question_cache', cacheRecordId: 'cache-' + row.id,
+    }));
+    let active = 0;
+    let peak = 0;
+    const updated = [];
+    const result = await submitQuizWithDataSource({
+        username: 'student', testId: 'real-mastery-latency', questions,
+        answers: words.map(() => ({ option: 0 })),
+        dataSource: {
+            getWordsForUser: async () => words,
+            getAssessmentsForUser: async () => [],
+            submitAssessments: async () => [],
+            updateWordMastery: async (_user, _word, _status, { sourceWordRecordId }) => {
+                peak = Math.max(peak, ++active);
+                await new Promise(resolve => setImmediate(resolve));
+                updated.push(sourceWordRecordId);
+                active--;
+            },
+        },
+    });
+    assert.equal(result.correct, 10);
+    assert.deepEqual(new Set(updated), new Set(words.map(row => row.id)));
+    assert.ok(peak > 1 && peak < words.length, 'overlap independent writes within a bounded batch');
+    assert.equal(active, 0);
+});
+
 test('submitQuizWithDataSource writes assessment and cache usage through the data source in test mode', async () => {
     const calls = [];
     const dataSource = {

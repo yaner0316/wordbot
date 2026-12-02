@@ -893,14 +893,12 @@ async function submitQuizWithDataSource({
     let wordRows = [];
     let baseAssessmentRows = [];
     let sourceRecordIdByWordId = new Map();
-    let wordRecords = [];
     let wordRowsByRecordId = new Map();
     let masterySnapshot = null;
     let masteryFeedback = emptyFeedback();
     if (shouldUpdateMastery) {
-        wordRows = typeof dataSource.getWordsForUser === 'function'
-            ? await dataSource.getWordsForUser(username)
-            : [];
+        const readWords = dataSource.getQuizWordsForUser || dataSource.getWordsForUser;
+        wordRows = readWords ? await readWords.call(dataSource, username) : [];
         const sourceWordRecordIds = [...new Set(questions
             .map(question => String(question.record_id || question.wordRecordId || '').trim())
             .filter(Boolean))];
@@ -909,7 +907,6 @@ async function submitQuizWithDataSource({
             : await dataSource.getAssessmentsForUser(username);
         sourceRecordIdByWordId = buildWordSourceIdMap(wordRows);
         wordRowsByRecordId = new Map(wordRows.map(row => [sourceRecordIdByWordId.get(String(row.id || '').trim()) || String(row.feishu_record_id || row.id || '').trim(), row]));
-        wordRecords = wordRows.map(row => toFeishuWordRecord(row, { username }));
         if (typeof dataSource.ensureQuizSubmissionMastery === 'function') {
             masterySnapshot = await dataSource.ensureQuizSubmissionMastery(username, testId,
                 existingAssessments.length ? undefined : buildSubmissionMasteryBaseline(wordRows, questions));
@@ -1049,8 +1046,8 @@ async function submitQuizWithDataSource({
         const assessmentRecords = assessmentRows.map(row =>
             toFeishuAssessmentRecord(row, { username, sourceRecordIdByWordId })
         );
-        for (const { question, sourceWordRecordId, isCorrect } of pendingSubmissions) {
-            if (!sourceWordRecordId) continue;
+        const updates = pendingSubmissions.filter(item => item.sourceWordRecordId);
+        async function updateMastery({ question, sourceWordRecordId, isCorrect }) {
             const meaningRecords = assessmentRecords.filter(record =>
                 String(record.fields?.record_id || '').trim() === sourceWordRecordId
             );
@@ -1060,6 +1057,14 @@ async function submitQuizWithDataSource({
             const fallbackStage = isCorrect ? 'consolidating' : 'recognized';
             const nextStatus = masteryStageToStatus(evaluation.stage || fallbackStage);
             await dataSource.updateWordMastery(username, question.word, nextStatus, { sourceWordRecordId });
+        }
+        // Legacy references may resolve to the same row. Only overlap known, distinct meanings.
+        const ids = updates.map(item => wordRowsByRecordId.get(item.sourceWordRecordId)?.id);
+        const batchSize = ids.every(Boolean) && new Set(ids).size === ids.length ? 4 : 1;
+        for (let start = 0; start < updates.length; start += batchSize) {
+            const settled = await Promise.allSettled(updates.slice(start, start + batchSize).map(updateMastery));
+            const failed = settled.find(write => write.status === 'rejected');
+            if (failed) throw failed.reason;
         }
         if (masterySnapshot && !replacementRequired && typeof dataSource.saveQuizSubmissionMasteryResult === 'function') {
             masteryFeedback = masterySnapshot.result || deriveSubmissionMasteryFeedback(testId, masterySnapshot.baseline, assessmentRecords);
