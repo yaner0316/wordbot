@@ -117,3 +117,41 @@ test('take care of yields selectable senses when the model calls it a phrasal ve
     assert.deepEqual(senses.map(sense => sense.cnMeaning), ['照顾', '处理']);
     assert.ok(senses.every(sense => sense.partOfSpeech === 'phrase'));
 });
+
+test('same label with different definitions keeps both cards', () => {
+    const senses = normalizeDictionarySenses([
+        { partOfSpeech: 'noun', definition: 'a group of things', cnMeaning: '种类' },
+        { partOfSpeech: 'adjective', definition: 'caring about others', cnMeaning: '种类' },
+    ]);
+    assert.equal(senses.length, 2);
+});
+
+test('same definition with different labels is still deduped', () => {
+    assert.deepEqual(normalizeDictionarySenses([
+        { partOfSpeech: 'noun', definition: 'A person with exceptional ability.', cnMeaning: '天才' },
+        { partOfSpeech: 'noun', definition: 'a person with exceptional ability', cnMeaning: '天才人物' },
+    ]).map(s => s.cnMeaning), ['天才']);
+});
+
+test('aliases merge into the display label', () => {
+    const [sense] = normalizeDictionarySenses([
+        { partOfSpeech: 'adverb', definition: 'to a very great degree', cnMeaning: '极其', aliases: ['非常', '极度'] },
+    ]);
+    assert.equal(sense.cnMeaning, '极其；非常；极度');
+});
+
+test('merged label stops at 20 characters', () => {
+    const cn = '一二三四五六七八九十一二三四五六七八';
+    const [sense] = normalizeDictionarySenses([
+        { partOfSpeech: 'noun', definition: 'x', cnMeaning: cn, aliases: ['九十'] },
+    ]);
+    assert.equal(sense.cnMeaning, cn);
+});
+
+test('english and over-long aliases are ignored', () => {
+    const [sense] = normalizeDictionarySenses([
+        { partOfSpeech: 'noun', definition: 'a financial institution', cnMeaning: '银行',
+          aliases: ['bank', '银行', '钱庄', '一二三四五六七八九'] },
+    ]);
+    assert.equal(sense.cnMeaning, '银行；钱庄');
+});
