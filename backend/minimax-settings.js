@@ -5,6 +5,8 @@ const DEFAULT_MINIMAX_MAX_TOKENS = 2048;
 const DEFAULT_MINIMAX_TIMEOUT_MS = 30000;
 const MAX_MINIMAX_TIMEOUT_MS = 45000;
 const DEFAULT_MINIMAX_TEMPERATURE = 0.1;
+const AUDIT_STAGES = new Set(['stem_review', 'options_review', 'translation_review', 'gloss_review']);
+const GENERATION_STAGES = new Set(['context_generation', 'distractor_generation', 'translation_generation']);
 
 function boundedInteger(value, fallback, minimum, maximum) {
     const parsed = Number(value);
@@ -12,24 +14,41 @@ function boundedInteger(value, fallback, minimum, maximum) {
     return Math.min(maximum, Math.max(minimum, Math.trunc(parsed)));
 }
 
-function getMiniMaxSettings(env = process.env) {
+function getMiniMaxSettings(env = process.env, { stage = '' } = {}) {
+    const normalizedStage = String(stage || '').trim();
+    const modelOverride = AUDIT_STAGES.has(normalizedStage)
+        ? env.MINIMAX_AUDIT_MODEL
+        : GENERATION_STAGES.has(normalizedStage)
+            ? env.MINIMAX_GENERATION_MODEL
+            : '';
+    const maxTokensOverride = AUDIT_STAGES.has(normalizedStage)
+        ? (env.MINIMAX_AUDIT_MAX_TOKENS ?? env.MINIMAX_MAX_TOKENS)
+        : env.MINIMAX_MAX_TOKENS;
     return {
-        model: String(env.MINIMAX_MODEL || DEFAULT_MINIMAX_MODEL).trim() || DEFAULT_MINIMAX_MODEL,
-        maxTokens: boundedInteger(env.MINIMAX_MAX_TOKENS, DEFAULT_MINIMAX_MAX_TOKENS, 512, 8192),
+        model: String(modelOverride || env.MINIMAX_MODEL || DEFAULT_MINIMAX_MODEL).trim() || DEFAULT_MINIMAX_MODEL,
+        maxTokens: boundedInteger(maxTokensOverride, DEFAULT_MINIMAX_MAX_TOKENS, 512, 8192),
         timeoutMs: boundedInteger(env.MINIMAX_TIMEOUT_MS, DEFAULT_MINIMAX_TIMEOUT_MS, 5000, MAX_MINIMAX_TIMEOUT_MS),
         temperature: DEFAULT_MINIMAX_TEMPERATURE,
     };
 }
 
-function buildMiniMaxRequestBody(prompt, env = process.env) {
-    const settings = getMiniMaxSettings(env);
+function shouldDisableThinking(model, env = process.env, { stage = '' } = {}) {
+    if (!/^MiniMax-M3(?:$|-)/i.test(model)) return false;
+    if (AUDIT_STAGES.has(String(stage || '').trim())) {
+        return String(env.MINIMAX_AUDIT_THINKING || '').trim().toLowerCase() !== 'enabled';
+    }
+    return true;
+}
+
+function buildMiniMaxRequestBody(prompt, env = process.env, { stage = '' } = {}) {
+    const settings = getMiniMaxSettings(env, { stage });
     const body = {
         model: settings.model,
         messages: [{ role: 'user', content: String(prompt || '') }],
         max_tokens: settings.maxTokens,
         temperature: settings.temperature,
     };
-    if (/^MiniMax-M3(?:$|-)/i.test(settings.model)) {
+    if (shouldDisableThinking(settings.model, env, { stage })) {
         body.thinking = { type: 'disabled' };
     }
     return body;

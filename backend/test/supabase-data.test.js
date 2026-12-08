@@ -1329,7 +1329,7 @@ test('question cache status reports formal eligible meanings by level', async ()
             question_fingerprint: `fp-${id}`,
             question_type: 1,
             question_text: `We used the word ${targetWord} naturally in example ${id}.`,
-            options: [`A. ${targetWord}`, `B. chair${id.endsWith('1')?'one':'two'}`, `C. pencil${id.endsWith('1')?'one':'two'}`, `D. window${id.endsWith('1')?'one':'two'}`],
+            options: [`A. ${targetWord}`, `B. ${id.endsWith('1')?'chair':'bench'}`, `C. ${id.endsWith('1')?'pencil':'ruler'}`, `D. ${id.endsWith('1')?'window':'door'}`],
             answer: 'A',
             option_meanings: ['正确词义', '错误词义一', '错误词义二', '错误词义三'],
             correct_meaning: '正确词义',

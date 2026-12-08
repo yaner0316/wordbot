@@ -5,7 +5,7 @@ const { buildMiniMaxRequestBody, getMiniMaxSettings, assertMiniMaxHttpStatus, is
 async function callMiniMax(prompt, timeout) {
     const apiKey = process.env.MINIMAX_API_KEY;
     if (!apiKey || typeof fetch !== 'function') throw new Error('MiniMax client unavailable');
-    const settings = getMiniMaxSettings();
+    const settings = getMiniMaxSettings(process.env, { stage: 'distractor_generation' });
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout || settings.timeoutMs);
     const callLog=startMiniMaxCall('distractor_generation',settings.model);
@@ -13,7 +13,7 @@ async function callMiniMax(prompt, timeout) {
         const response = await fetch('https://api.minimax.chat/v1/text/chatcompletion_v2', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
-            body: JSON.stringify(buildMiniMaxRequestBody(prompt)),
+            body: JSON.stringify(buildMiniMaxRequestBody(prompt, process.env, { stage: 'distractor_generation' })),
             signal: controller.signal,
         });
         callLog.http(response.status);
