@@ -6,6 +6,8 @@ const {admitsGrammarDefect}=require('./audit-reason-consistency');
 const { CONTENT_REVIEW_POLICY, contentReviewPrompt, parseContentReview } = require('./question-content-review');
 const { buildMiniMaxRequestBody, getMiniMaxSettings, assertMiniMaxHttpStatus, isMiniMaxProviderError, assertMiniMaxResponse, miniMaxFallback } = require('./minimax-settings');
 const { teachingAnalysisFromAudit, SEMANTIC_AUDIT_METHOD, semanticAuditInputFingerprint, semanticSenseFingerprint } = require('./teaching-analysis');
+const { isValidEnglishOption, isSingleLetterWord } = require('./english-lexicon');
+const { findStemLeakages } = require('./stem-leakage');
 
 
 const CURRENT_SEMANTIC_AUDIT_POLICY_VERSION = 'unique-answer-v3';
@@ -23,15 +25,16 @@ function extractJson(text) {
 async function callMiniMax(prompt) {
     const apiKey = process.env.MINIMAX_API_KEY;
     if (!apiKey || typeof fetch !== 'function') throw new Error('semantic_audit_unavailable');
-    const settings = getMiniMaxSettings();
+    const stage = prompt.startsWith('STEM REVIEW') ? 'stem_review' : prompt.startsWith('TRANSLATION REVIEW') ? 'translation_review' : prompt.startsWith('LEXICAL') ? 'gloss_review' : 'options_review';
+    const settings = getMiniMaxSettings(process.env, { stage });
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), settings.timeoutMs);
-    const callLog=startMiniMaxCall(prompt.startsWith('STEM REVIEW') ? 'stem_review' : prompt.startsWith('TRANSLATION REVIEW') ? 'translation_review' : prompt.startsWith('LEXICAL') ? 'gloss_review' : 'options_review',settings.model);
+    const callLog=startMiniMaxCall(stage,settings.model);
     try {
         const response = await fetch('https://api.minimax.chat/v1/text/chatcompletion_v2', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
-            body: JSON.stringify(buildMiniMaxRequestBody(prompt)),
+            body: JSON.stringify(buildMiniMaxRequestBody(prompt, process.env, { stage })),
             signal: controller.signal,
         });
         callLog.http(response.status);
@@ -61,7 +64,7 @@ function buildSemanticAuditPrompt(question) {
         'EVERY judgment, including fits=true, must provide a non-null clueIndex pointing to an original fragment of at least three characters. A fitting sentence needs an explicit supporting clue just as an exclusion needs evidence. Do not omit the index or set it to null for the fitting option.',
         'Judge the printed English words across ALL their ordinary senses. No hidden option glossary may restrict a distractor to one dictionary sense: the learner sees the English option, so any ordinary meaning that fits counts. The intended learning sense is checked separately only after English uniqueness is established.',
         'For each judgment also copy word exactly from that completion. Keep letter and word paired: never explain one word under another letter. The meaning field is the meaning of that word alone, not a paraphrase of the whole sentence or the desired answer. Choose the fragment containing the actual distinguishing clue, not a generic subject or introductory verb. Explain only the printed option; do not silently replace it with a synonym.',
-        'Also return wordValid (boolean: real correctly formed word/phrase, independent of fitting this blank), levelSuitable (boolean: no unsupported lexical burden), and grammatical (boolean) for each exact completion. Judge grammar separately from semantic truth. Do not silently correct a verb or insert words: if the printed completion needs such a correction, grammatical=false, fits=false, exclusion=grammar. Every conclusion must agree with its reason, even if this means no option fits.',
+        'Also return wordValid (boolean: real correctly formed word/phrase, independent of fitting this blank; reject any misspelled word, missing-space compound, invented/non-learner jargon, or stray single letter for a multi-letter target), levelSuitable (boolean: no unsupported lexical burden), and grammatical (boolean) for each exact completion. Judge grammar separately from semantic truth. Do not silently correct a verb or insert words: if the printed completion needs such a correction, grammatical=false, fits=false, exclusion=grammar. Every conclusion must agree with its reason, even if this means no option fits.',
         'A different part of speech may legitimately fail this blank; that does not make the option malformed. Do not reject two wrong choices just because their meanings overlap. Return semanticDiscrimination:boolean: at least one grammatically usable wrong alternative must require meaning/context to exclude; reject a question solvable solely by POS or option formatting.',
         levelGuidance(question.level),
         'Return valid JSON only: semanticDiscrimination (boolean), certain (boolean) and optionJudgments (all four, one per letter). Each judgment has grammatical (boolean), wordValid (boolean), levelSuitable (boolean), letter, word (copy the completion input word exactly), fits (boolean), exclusion (none/grammar/contradiction/unstated_premise), addedPremises (array of Chinese strings), clueIndex (integer index of the relevant original fragment below), meaning (Chinese dictionary meaning of word ALONE, 2-12 characters, never the surrounding clue, attribute, or full action), reason (Chinese: justify the entire completed sentence; for exclusions identify the actual contradiction, grammatical defect or required unstated premise, not mere rarity). Do not put double-quote characters inside string values. Do NOT quote an expanded completion as evidence; cite a provided original fragment by its index. When all four judgments are grounded, set certain=true even if several fit. If a judgment remains unresolved, set certain=false and state the unresolved reading or fact in reason. No answer letter, no choice of the best option.',
@@ -156,7 +159,7 @@ function buildStemReviewPrompt(question) {
     const input=stemInput(question);
     return [
         'STEM REVIEW. Review ONLY the English stem with the printed target filled in, before options or translations exist. No uniqueness judgment at this stage.',
-        'Check grammar/completeness (no sentence fragments), naturalness, selected sense/POS, legal target form, learner level, a useful stated clue to the target meaning, and reading burden. Multiple complete sentences are allowed. There is NO word-count or clause-count ceiling. Identify actual unsupported language, inference/background knowledge or unnecessary padding; length alone is not a defect.',
+        'Check grammar/completeness (no sentence fragments), naturalness, selected sense/POS, legal target form, learner level, a useful stated clue to the target meaning (and NO LEAKAGE: the rest of the sentence must NOT repeat the target word, its inflections, any same-root/derivational cognate such as loyal for loyalty or toaster for toast, or any defining compound part such as cushion for pincushion; if any leak exists, set checks.clue.pass=false), and reading burden. Multiple complete sentences are allowed. There is NO word-count or clause-count ceiling. Identify actual unsupported language, inference/background knowledge or unnecessary padding; length alone is not a defect.',
         'The selected sense must actually be used in the sentence. A broad meaning may include its ordinary concrete subtypes; a noun cannot silently become a different verb sense. If the sentence uses another sense, revise English, never rewrite the selected Chinese meaning.',
         isPrimaryLevel(input.level)
             ? '小学两档：Only noun singular/plural changes are permitted. Keep target verbs exactly in the supplied form, and do not change adjective degree. This restriction concerns the target, not every supporting verb in the sentence.'
@@ -196,10 +199,52 @@ function parseStemReview(question,parsed) {
         ...(changed?{targetFormVerified:true,targetInflection:parsed.targetInflection}:{})};
 }
 async function auditStem(question,{callModel=callMiniMax}={}) {
+    const input = stemInput(question);
+    const leakages = findStemLeakages({
+        stem: input.context,
+        targetWord: input.word,
+        answerWord: input.targetForm,
+    });
+    if (leakages.hasLeak) {
+        const leakedTokens = [...new Set([
+            ...leakages.exactLeaks,
+            ...leakages.inflectionLeaks,
+            ...leakages.cognateLeaks,
+            ...leakages.compoundLeaks,
+        ])];
+        const reason = `题干中出现与目标词同形、屈折或同根的泄题词（${leakedTokens.join(', ')}），需改写为不泄题的情境线索。`;
+        return {
+            approved: false,
+            status: 'rejected',
+            code: 'surface_context',
+            reason,
+            repairEvidence: [{ check: 'clue', pass: false, evidence: leakedTokens[0], reason }],
+        };
+    }
     try {return parseStemReview(question,extractJson(await callModel(buildStemReviewPrompt(question))));}
     catch(error) {miniMaxFallback(error,null);return {approved:false,status:'unavailable',code:'stem_audit_unavailable',reason:'题干审核暂不可用。'};}
 }
 async function auditOptions(question,{callModel=callMiniMax}={}) {
+    const answer = String(question?.answer || '').trim().toUpperCase();
+    const allowSingleLetter = isSingleLetterWord(question?.word);
+    const badDistractors = (question?.options || [])
+        .map((option, index) => ({
+            letter: 'ABCD'[index],
+            word: String(option || '').replace(/^[A-D]\.\s*/i, '').trim(),
+        }))
+        .filter(item => item.letter !== answer && item.word && !isValidEnglishOption(item.word, { allowSingleLetter }));
+    if (badDistractors.length) {
+        const reason = badDistractors.map(item => `${item.word}: 非标准英文拼写或无效干扰词`).join('; ');
+        return {
+            approved: false,
+            status: 'rejected',
+            validLetters: [],
+            code: 'surface_distractors',
+            reason,
+            policyVersion: CURRENT_SEMANTIC_AUDIT_POLICY_VERSION,
+            repairEvidence: badDistractors,
+        };
+    }
     const result=await evaluateUniqueAnswer({...question,requireContentReview:true},{callModel});
     const correct=result.optionJudgments?.find(item=>item.letter===question.answer);
     if (correct && (correct.grammatical===false || admitsGrammarDefect(correct.reason)))

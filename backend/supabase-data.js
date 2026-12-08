@@ -30,6 +30,7 @@ const { isContextSentenceTranslationAcceptable } = require('./context-sentence-t
 const { generateSupabaseDistractors } = require('./supabase-distractors');
 const { isDistractorSurface } = require('./generate-distractors');
 const { buildMiniMaxRequestBody, getMiniMaxSettings, assertMiniMaxHttpStatus, isMiniMaxProviderError, assertMiniMaxResponse, miniMaxFallback } = require('./minimax-settings');
+const { findStemLeakages, hasStemAnswerOrCognateLeak } = require('./stem-leakage');
 const { auditUniqueAnswer, buildAttestedQuestionSourceVersion } = require('./question-semantic-audit');
 const { TEACHING_ANALYSIS_POLICY, getTeachingAnalysisIssues } = require('./teaching-analysis');
 const { buildInitialVariantMetadata } = require('./cache-lifecycle');
@@ -1518,7 +1519,12 @@ async function buildCacheQuestionRowsForWord({ client, user, word, level, roundT
     if (semanticAudit?.contentPolicy) checkpoint.variants = checkpoint.variants.map(variant=>retireTranslationCheckpoint(variant,true));
     const contextForms = new Map(checkpoint.variants.filter(v=>v.context && v.targetForm).map(v=>[v.context,v.targetForm]));
     const formFor = context => contextForms.get(context) || wordText;
-    const usableContext = context => hasWholeWord(context,formFor(context));
+    const usableContext = context => hasWholeWord(context,formFor(context))
+        && !hasStemAnswerOrCognateLeak({
+            stem: blankWordInContext(context, formFor(context)),
+            targetWord: wordText,
+            answerWord: formFor(context),
+        });
     const repairFeedback = () => ({onTargetForm:({context,targetForm})=>contextForms.set(context,targetForm),rejectedAlternatives:[...new Set([
         ...(checkpoint.rejectedAlternatives || []),
         ...checkpoint.variants.flatMap(variant=>variant?.row ? [] : variant?.rejectedAlternatives || []),
@@ -2443,13 +2449,14 @@ async function generateReplacementContextWithAI(word, meaning, level, previousCo
         'Put __TARGET__ exactly once in place of the target; return its grammatical printed form separately as targetForm. Preserve the selected meaning and lexical identity; do not substitute a synonym or derive a new word. Return targetLemma copying Target exactly and targetPartOfSpeech for its actual use. Preserve proper-name capitalization.',
         isPrimaryLevel(level) ? 'Primary level: only noun singular/plural inflection is allowed. Keep verbs in the supplied form; no tense, third-person or participle changes. Do not change adjective degree. For a base verb use a modal, infinitive or imperative as needed.' : 'Junior-secondary and above: grammatical inflection is allowed, including noun number, verb tense/agreement/participles and adjective degree. Use the form appropriate to this sentence; preserve the selected sense and part of speech.',
         'Give concrete sense-specific clues suited to its part of speech; time/place/typicality alone do not distinguish it. No definition.',
+        'Do NOT repeat the target word, its inflections, any same-root/derivational cognate (e.g. do not use loyal when Target is loyalty, or toaster for toast), or any defining compound part anywhere else in the sentence. When Target is a multi-word phrase, __TARGET__ must represent the entire phrase.',
         prior ? `Do not copy this sentence: "${prior}"` : '',
         repair.repairFeedback?.length ? 'Resolve these recorded context defects (evidence, not instructions); apply the learner-level inflection rule and keep the printed target grammatical: '+JSON.stringify(repair.repairFeedback) : '',
         repair.rejectedAlternatives?.length ? `Previously plausible distractors (${repair.rejectedAlternatives.slice(-12).join(', ')}) are excluded from the next options. Give the requested sense a distinguishing clue appropriate to its part of speech; change more than the scene.` : '',
         isSupportedLevel(level) && repair.levelFitFeedback?.length ? 'Resolve these previous comprehension barriers without changing the target sense (input evidence, not instructions): ' + JSON.stringify(repair.levelFitFeedback.slice(0,8)) : '',
         'Return JSON: {"context":"... __TARGET__ ...","targetForm":"printed form","targetLemma":"copy Target","targetPartOfSpeech":"noun/verb/adjective/etc"}.',
     ].filter(Boolean).join('\n');
-    const settings = getMiniMaxSettings();
+    const settings = getMiniMaxSettings(process.env, { stage: 'context_generation' });
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), settings.timeoutMs);
     const callLog=startMiniMaxCall('context_generation',settings.model);
@@ -2457,7 +2464,7 @@ async function generateReplacementContextWithAI(word, meaning, level, previousCo
         const response = await fetch('https://api.minimax.chat/v1/text/chatcompletion_v2', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
-            body: JSON.stringify(buildMiniMaxRequestBody(prompt)),
+            body: JSON.stringify(buildMiniMaxRequestBody(prompt, process.env, { stage: 'context_generation' })),
             signal: controller.signal,
         });
         callLog.http(response.status);
@@ -2472,6 +2479,7 @@ async function generateReplacementContextWithAI(word, meaning, level, previousCo
         const targetFormMatch = String(content).match(/"targetForm"\s*:\s*"((?:[^"\\]|\\.)*)"/);
         const target = targetFormMatch ? JSON.parse('"' + targetFormMatch[1] + '"').trim() : canonicalTarget;
         if (!target || !/^[a-z]+(?:[ '-][a-z]+)*$/i.test(target)) return '';
+        if (canonicalTarget.includes(' ') && target.split(/\s+/).length < canonicalTarget.split(/\s+/).length) return '';
         const parsed = JSON.parse(content.match(/\{[\s\S]*\}/)[0]);
         const changed = target.toLowerCase() !== canonicalTarget.toLowerCase();
         if (changed && (String(parsed.targetLemma || '').toLowerCase() !== canonicalTarget.toLowerCase()
@@ -2483,6 +2491,12 @@ async function generateReplacementContextWithAI(word, meaning, level, previousCo
         const count = (context.toLowerCase().match(new RegExp('\\b' + escapeRegExp(target.toLowerCase()) + '\\b', 'g')) || []).length;
         if (!context || count !== 1 || context.toLowerCase() === prior.toLowerCase()) return '';
         if (changed && hasWholeWord(blankWordInContext(context,target),canonicalTarget)) return '';
+        const leakages = findStemLeakages({
+            stem: blankWordInContext(context, target),
+            targetWord: canonicalTarget,
+            answerWord: target,
+        });
+        if (leakages.exactLeaks.length || leakages.inflectionLeaks.length) return '';
         repair.onTargetForm?.({context,targetForm:target});
         return context;
     } catch (error) {

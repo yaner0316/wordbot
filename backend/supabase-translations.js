@@ -39,8 +39,8 @@ function callMiniMax(prompt, timeout) {
             reject(translationError('TRANSLATION_CONFIG_MISSING', 'MiniMax translation is not configured'));
             return;
         }
-        const settings = getMiniMaxSettings();
-        const body = JSON.stringify(buildMiniMaxRequestBody(prompt));
+        const settings = getMiniMaxSettings(process.env, { stage: 'translation_generation' });
+        const body = JSON.stringify(buildMiniMaxRequestBody(prompt, process.env, { stage: 'translation_generation' }));
         callLog=startMiniMaxCall('translation_generation',settings.model);
         const request = https.request({
             hostname: 'api.minimax.chat',

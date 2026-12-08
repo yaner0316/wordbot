@@ -1,5 +1,7 @@
 const { inflectWord } = require('./word-inflector');
 const optionMeaningDistinctness = require('./option-meaning-distinctness');
+const { isValidEnglishOption, isSingleLetterWord } = require('./english-lexicon');
+const { findStemLeakages } = require('./stem-leakage');
 
 const BAD_QUIZ_WORDS = new Set(['genaine']);
 
@@ -560,6 +562,20 @@ function hasOverlappingOptionMeanings(question) {
     return optionMeaningDistinctness.hasOverlappingOptionMeanings(question?.optionMeanings || []);
 }
 
+function hasPartialPhraseBlanking(baseWord, printedWord) {
+    const baseParts = String(baseWord || '').trim().split(/\s+/).filter(Boolean);
+    const printedParts = String(printedWord || '').trim().split(/\s+/).filter(Boolean);
+    return baseParts.length > 1 && printedParts.length > 0 && printedParts.length < baseParts.length;
+}
+
+function hasInvalidDistractorSpelling(question) {
+    const baseWord = String(question?.word || '').trim().toLowerCase();
+    const allowSingleLetter = isSingleLetterWord(baseWord);
+    return getDistractorWords(question).some(distractor =>
+        !isValidEnglishOption(distractor, { allowSingleLetter })
+    );
+}
+
 function getQuestionQualityIssues(question) {
     const issues = [];
     if (!question) return ['missing_question'];
@@ -584,7 +600,22 @@ function getQuestionQualityIssues(question) {
         }
         const context = rawContext.replace(/_{3,}/g, word);
         if (isBadQuizWord(baseWord) || isBadQuizWord(word)) issues.push('invalid_quiz_word');
-        if (hasAnswerRevealedAfterBlank(question)) issues.push('answer_revealed_after_blank');
+        if (hasPartialPhraseBlanking(baseWord, word)) issues.push('partial_phrase_blanking');
+        if (/_{3,}/.test(rawContext)) {
+            const leakages = findStemLeakages({ stem: rawContext, targetWord: baseWord, answerWord: word });
+            if (leakages.exactLeaks.length || leakages.inflectionLeaks.length) {
+                issues.push('answer_revealed_in_stem');
+                if (leakages.revealedAfterBlank || hasAnswerRevealedAfterBlank(question)) {
+                    issues.push('answer_revealed_after_blank');
+                }
+            } else if (hasAnswerRevealedAfterBlank(question)) {
+                issues.push('answer_revealed_in_stem');
+                issues.push('answer_revealed_after_blank');
+            }
+            if (leakages.cognateLeaks.length || leakages.compoundLeaks.length) {
+                issues.push('cognate_revealed_in_stem');
+            }
+        }
         if (hasGenericFillInContext(question)) issues.push('generic_fill_in_context');
         if (hasDictionaryFragmentContext(question)) issues.push('dictionary_fragment_context');
         // Judge the completion the learner sees, not a reinserted uninflected entry.
@@ -605,6 +636,9 @@ function getQuestionQualityIssues(question) {
     }
     if ([1, 2, 3].includes(type) && hasBadDistractorShape(question)) {
         issues.push('bad_distractor_shape');
+    }
+    if (type === 1 && hasInvalidDistractorSpelling(question)) {
+        issues.push('invalid_distractor_spelling');
     }
     if ([1, 2, 3].includes(type) && hasBadOptionInflection(question)) {
         issues.push('bad_option_inflection');
