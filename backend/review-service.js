@@ -1,5 +1,5 @@
 const { getAssessmentMode } = require('./assessment-mode');
-const { isMeaningAnswerCorrect, isMultiMeaningCorrect } = require('./meaning-review');
+const { evaluateMeaningAnswer, evaluateMultiMeaningCorrect } = require('./meaning-review');
 const { cleanContextualMeaning } = require('./context-meaning');
 const { buildReviewRecordFields } = require('./review-record');
 const {
@@ -71,6 +71,7 @@ function createReviewService({
     isCorrect,
     fieldValue,
     resolveMeaningRecallAnswer = null,
+    judgeMeaning,
     recordReadRetryAttempts = 12,
     recordReadRetryDelayMs = 500,
 }) {
@@ -435,13 +436,24 @@ function createReviewService({
                 }
 
                 let submitted, correct, yourTexts;
+                const word = fieldValue(record.fields?.word);
                 if (expectedMeanings) {
                     yourTexts = (answer.texts || []).map(t => String(t ?? '').trim());
-                    correct = isMultiMeaningCorrect(yourTexts, expectedMeanings);
+                    correct = await evaluateMultiMeaningCorrect({
+                        word,
+                        submittedTexts: yourTexts,
+                        expectedMeanings,
+                        ...(judgeMeaning ? { judgeMeaning } : {}),
+                    });
                     submitted = yourTexts.join(' / ');
                 } else {
                     submitted = String(answer.text ?? '').trim();
-                    correct = isMeaningAnswerCorrect(submitted, expectedRaw);
+                    correct = await evaluateMeaningAnswer({
+                        word,
+                        answer: submitted,
+                        expectedMeaning: expectedRaw,
+                        ...(judgeMeaning ? { judgeMeaning } : {}),
+                    });
                 }
 
                 const recordId = fieldValue(record.fields?.record_id);

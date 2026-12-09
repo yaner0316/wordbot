@@ -159,6 +159,7 @@ test('repairs old meaning recall rows from the original type-one source context'
         wrongValue: 'wrong',
         isCorrect: value => value === 'correct',
         fieldValue: value => String(value ?? ''),
+        judgeMeaning: async () => false,
         recordReadRetryAttempts: 1,
         recordReadRetryDelayMs: 0,
     });
@@ -217,6 +218,7 @@ test('keeps a short meaning recall fallback when resolver returns a long definit
         wrongValue: 'wrong',
         isCorrect: value => value === 'correct',
         fieldValue: value => String(value ?? ''),
+        judgeMeaning: async () => false,
         recordReadRetryAttempts: 1,
         recordReadRetryDelayMs: 0,
     });
@@ -575,6 +577,7 @@ test('starts type-four review answer writes concurrently', async () => {
         wrongValue: 'wrong',
         isCorrect: value => value === 'correct',
         fieldValue: value => String(value ?? ''),
+        judgeMeaning: async () => false,
         recordReadRetryAttempts: 1,
         recordReadRetryDelayMs: 0,
     });

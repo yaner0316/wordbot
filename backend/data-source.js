@@ -599,9 +599,7 @@ function loadSupabaseDataSource() {
         getActiveQuizSession,
         updateQuizSessionProgress: async (username, testId, progress) => {
             if (isCachedChallenge(testId) && typeof supabaseData.updateFormalQuizChallengeProgress === 'function') {
-                const result = await supabaseData.updateFormalQuizChallengeProgress(username, testId, progress);
-                if (!result) throw new Error('FORMAL_CHALLENGE_NOT_FOUND');
-                return result;
+                return await supabaseData.updateFormalQuizChallengeProgress(username, testId, progress);
             }
             if (typeof supabaseData.updateQuizSessionProgress !== 'function') return null;
             return supabaseData.updateQuizSessionProgress(username, testId, progress);

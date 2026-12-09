@@ -2004,6 +2004,64 @@ test('submitReviewRound scores Supabase type-four review rows', async () => {
     assert.equal(client.db.assessments.length, 1);
 });
 
+test('submitReviewRound uses semantic judge fallback for valid single-char Chinese recall answers', async () => {
+    const previousFetch = global.fetch;
+    const previousKey = process.env.MINIMAX_API_KEY;
+    process.env.MINIMAX_API_KEY = 'test-key';
+    global.fetch = async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+            choices: [{ message: { content: '{"correct": true}' } }],
+        }),
+    });
+    try {
+        const client = createFakeSupabase({
+            users: [{ id: 'user-1', username: 'qiuqiu', username_key: 'qiuqiu' }],
+            words: [{ id: 'word-1', feishu_record_id: 'rec-word-1', user_id: 'user-1', word: 'poetry', meaning_zh: '诗歌' }],
+            assessments: [{
+                id: 'review-row-1',
+                user_id: 'user-1',
+                word_id: 'word-1',
+                source_word_record_id: 'rec-word-1',
+                test_id: 'real-review-poetry',
+                word_snapshot: 'poetry',
+                question_type: '4',
+                question_text: '',
+                options: [],
+                correct_answer: '诗歌',
+                submitted_answer: null,
+                answer_confidence: null,
+                is_correct: null,
+                assessed_at: '2026-12-08T00:00:00.000Z',
+                learning_day: '2026-12-08',
+                assessment_kind: 'review',
+                review_round: '1',
+                review_status: 'active',
+                source_test_id: 'real-source',
+                parent_review_id: '',
+            }],
+        });
+        const adapter = createSupabaseDataAdapter(client, {
+            translateWords: async words => Object.fromEntries(words.map(word => [word, '诗歌'])),
+        });
+
+        const result = await adapter.submitReviewRound({
+            userId: 'qiuqiu',
+            reviewId: 'real-review-poetry',
+            answers: [{ text: '诗', confidence: 'sure' }],
+        });
+
+        assert.equal(result.correct, 1);
+        assert.equal(result.results[0].correct, true);
+        assert.equal(client.db.assessments[0].is_correct, 'correct');
+    } finally {
+        global.fetch = previousFetch;
+        if (previousKey === undefined) delete process.env.MINIMAX_API_KEY;
+        else process.env.MINIMAX_API_KEY = previousKey;
+    }
+});
+
 test('rebuildQuestionCacheForUser inherits level and uses word-specific distractors for unassigned words', async () => {
     const MIDDLE = String.fromCharCode(0x4e2d, 0x5b66);
     const client = createFakeSupabase({

@@ -1,3 +1,15 @@
+const {
+    buildMiniMaxRequestBody,
+    getMiniMaxSettings,
+    assertMiniMaxHttpStatus,
+    assertMiniMaxResponse,
+} = require('./minimax-settings');
+const { startMiniMaxCall } = require('./minimax-call-log');
+
+const JUDGE_CACHE_MAX_SIZE = 500;
+const JUDGE_TIMEOUT_CAP_MS = 8000;
+const meaningJudgeCache = new Map();
+
 function normalizeMeaningText(value) {
     return String(value || '')
         .toLowerCase()
@@ -75,9 +87,151 @@ function isMultiMeaningCorrect(submittedTexts, expectedMeanings) {
     );
 }
 
+function buildMeaningJudgePrompt({ word, answer, expectedMeaning }) {
+    return [
+        'Judge whether a student\'s Chinese answer accurately expresses the core meaning of the English word and reference Chinese meaning.',
+        'Return strict JSON only: {"correct": true} or {"correct": false}.',
+        'Accept valid single-character or concise core Chinese translations (for example: word="poetry", reference="诗歌", answer="诗" -> true) and close synonyms (for example: "开心" for "高兴的" -> true).',
+        'Reject unrelated meanings, opposite meanings, or incomplete single-character fragments of a longer concept that do not stand alone (for example: word="pupil", reference="学生，尤指小学生。", answer="小" -> false).',
+        `Word: ${JSON.stringify(String(word || '').trim())}`,
+        `Reference meaning: ${JSON.stringify(String(expectedMeaning || '').trim())}`,
+        `Student answer: ${JSON.stringify(String(answer || '').trim())}`,
+    ].join('\n');
+}
+
+function parseMeaningJudgeResponse(text) {
+    const match = String(text || '').match(/\{[\s\S]*\}/);
+    if (!match) return null;
+    try {
+        const parsed = JSON.parse(match[0]);
+        return typeof parsed?.correct === 'boolean' ? parsed.correct : null;
+    } catch {
+        return null;
+    }
+}
+
+async function judgeMeaningWithMiniMax({ word, answer, expectedMeaning }) {
+    const apiKey = process.env.MINIMAX_API_KEY;
+    if (!apiKey || typeof fetch !== 'function') return null;
+    const settings = getMiniMaxSettings();
+    const timeoutMs = Math.min(settings.timeoutMs, JUDGE_TIMEOUT_CAP_MS);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const callLog = startMiniMaxCall('meaning_review_judge', settings.model);
+    try {
+        const response = await fetch('https://api.minimax.chat/v1/text/chatcompletion_v2', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: 'Bearer ' + apiKey,
+            },
+            body: JSON.stringify(buildMeaningJudgeRequestBody({ word, answer, expectedMeaning })),
+            signal: controller.signal,
+        });
+        callLog.http(response.status);
+        if (!response.ok) assertMiniMaxHttpStatus(response.status);
+        const payload = await response.json();
+        callLog.payload(payload);
+        assertMiniMaxResponse(payload);
+        return parseMeaningJudgeResponse(payload?.choices?.[0]?.message?.content || '');
+    } catch (error) {
+        callLog.finish(error);
+        return null;
+    } finally {
+        callLog.finish();
+        clearTimeout(timer);
+    }
+}
+
+function buildMeaningJudgeRequestBody(input) {
+    return buildMiniMaxRequestBody(buildMeaningJudgePrompt(input));
+}
+
+function getMeaningJudgeCacheKey(word, normalizedExpected, normalizedAnswer) {
+    return `${String(word || '').trim().toLowerCase()}||${normalizedExpected}||${normalizedAnswer}`;
+}
+
+function setMeaningJudgeCache(key, value) {
+    if (meaningJudgeCache.size >= JUDGE_CACHE_MAX_SIZE) {
+        const oldestKey = meaningJudgeCache.keys().next().value;
+        if (oldestKey !== undefined) meaningJudgeCache.delete(oldestKey);
+    }
+    meaningJudgeCache.set(key, value);
+}
+
+async function evaluateMeaningAnswer({
+    word = '',
+    answer,
+    expectedMeaning,
+    judgeMeaning = judgeMeaningWithMiniMax,
+} = {}) {
+    if (isMeaningAnswerCorrect(answer, expectedMeaning)) return true;
+    const normalizedAnswer = normalizeMeaningText(answer);
+    const normalizedExpected = normalizeMeaningText(expectedMeaning);
+    if (!normalizedAnswer || !normalizedExpected) return false;
+    if (typeof judgeMeaning !== 'function') return false;
+
+    const useDefaultCache = judgeMeaning === judgeMeaningWithMiniMax;
+    const cacheKey = getMeaningJudgeCacheKey(word, normalizedExpected, normalizedAnswer);
+    if (useDefaultCache && meaningJudgeCache.has(cacheKey)) {
+        return meaningJudgeCache.get(cacheKey);
+    }
+
+    let judged = null;
+    try {
+        judged = await judgeMeaning({ word, answer, expectedMeaning });
+    } catch {
+        judged = null;
+    }
+    if (typeof judged !== 'boolean') return false;
+    if (useDefaultCache) {
+        setMeaningJudgeCache(cacheKey, judged);
+    }
+    return judged;
+}
+
+async function evaluateMultiMeaningCorrect({
+    word = '',
+    submittedTexts,
+    expectedMeanings,
+    judgeMeaning = judgeMeaningWithMiniMax,
+} = {}) {
+    if (isMultiMeaningCorrect(submittedTexts, expectedMeanings)) return true;
+    if (!Array.isArray(submittedTexts) || !Array.isArray(expectedMeanings)) return false;
+    if (submittedTexts.length !== expectedMeanings.length) return false;
+
+    const pairMemo = new Map();
+    const checkPair = async (submittedText, expectedMeaning) => {
+        const key = `${String(submittedText || '')}||${String(expectedMeaning || '')}`;
+        if (!pairMemo.has(key)) {
+            pairMemo.set(
+                key,
+                evaluateMeaningAnswer({
+                    word,
+                    answer: submittedText,
+                    expectedMeaning,
+                    judgeMeaning,
+                })
+            );
+        }
+        return pairMemo.get(key);
+    };
+
+    for (const perm of getPermutations(expectedMeanings)) {
+        const outcomes = await Promise.all(
+            perm.map((expected, i) => checkPair(submittedTexts[i], expected))
+        );
+        if (outcomes.every(Boolean)) return true;
+    }
+    return false;
+}
+
 module.exports = {
+    evaluateMeaningAnswer,
+    evaluateMultiMeaningCorrect,
     isMeaningAnswerCorrect,
     isMultiMeaningCorrect,
+    judgeMeaningWithMiniMax,
     normalizeMeaningText,
     splitMeaningParts,
 };

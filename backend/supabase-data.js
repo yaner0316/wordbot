@@ -11,7 +11,7 @@ require('dotenv').config({ path: path.join(__dirname, '.env') });
 const supabase = require('./supabase-client');
 const { isRealAssessment, getAssessmentMode, normalizeAssessmentMode } = require('./assessment-mode');
 const { assertFormalQuizQuestions } = require('./formal-quiz-session');
-const { isMeaningAnswerCorrect } = require('./meaning-review');
+const { evaluateMeaningAnswer } = require('./meaning-review');
 const { evaluateMeaningMastery } = require('./mastery-evidence');
 const { resolveSavedMastery } = require('./mastery-service');
 const { summarizeReviewRound } = require('./review-session');
@@ -2580,7 +2580,11 @@ async function submitReviewRoundWithClient(client, { userId, reviewId, answers }
         const answer = answers?.[index] || {};
         const submitted = String(answer.text ?? '').trim();
         const expected = String(row.correct_answer || '').trim();
-        const correct = isMeaningAnswerCorrect(submitted, expected);
+        const correct = await evaluateMeaningAnswer({
+            word: row.word_snapshot || '',
+            answer: submitted,
+            expectedMeaning: expected,
+        });
         const { data, error } = await client
             .from('assessments')
             .update({

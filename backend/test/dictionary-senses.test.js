@@ -117,3 +117,83 @@ test('take care of yields selectable senses when the model calls it a phrasal ve
     assert.deepEqual(senses.map(sense => sense.cnMeaning), ['照顾', '处理']);
     assert.ok(senses.every(sense => sense.partOfSpeech === 'phrase'));
 });
+
+test('same label with different definitions keeps both cards', () => {
+    const senses = normalizeDictionarySenses([
+        { partOfSpeech: 'noun', definition: 'a group of things', cnMeaning: '种类' },
+        { partOfSpeech: 'adjective', definition: 'caring about others', cnMeaning: '种类' },
+    ]);
+    assert.equal(senses.length, 2);
+});
+
+test('aliases merge into the display label and respect the 20-character limit', () => {
+    const [sense] = normalizeDictionarySenses([
+        { partOfSpeech: 'adverb', definition: 'to a very great degree', cnMeaning: '极其', aliases: ['非常', '极度'] },
+    ]);
+    assert.equal(sense.cnMeaning, '极其；非常；极度');
+
+    const cn = '一二三四五六七八九十一二三四五六七八';
+    const [capped] = normalizeDictionarySenses([
+        { partOfSpeech: 'noun', definition: 'x', cnMeaning: cn, aliases: ['九十'] },
+    ]);
+    assert.equal(capped.cnMeaning, cn);
+});
+
+test('english and over-long aliases are ignored', () => {
+    const [sense] = normalizeDictionarySenses([
+        {
+            partOfSpeech: 'noun',
+            definition: 'a financial institution',
+            cnMeaning: '银行',
+            aliases: ['bank', '银行', '钱庄', '一二三四五六七八九'],
+        },
+    ]);
+    assert.equal(sense.cnMeaning, '银行；钱庄');
+});
+
+test('merges near-duplicate derivative senses like carp and preserves valid example', () => {
+    const senses = normalizeDictionarySenses([
+        {
+            partOfSpeech: 'noun',
+            definition: 'a large freshwater fish',
+            cnMeaning: '鲤鱼',
+            example: 'We caught several carp in the lake.',
+            exampleCN: '我们在湖里钓到了几条鲤鱼。',
+        },
+        {
+            partOfSpeech: 'verb',
+            definition: 'to complain or find fault continually',
+            cnMeaning: '吹毛求疵',
+        },
+        {
+            partOfSpeech: 'noun',
+            definition: 'a person who complains or finds fault continually',
+            cnMeaning: '吹毛求疵者',
+            example: 'He was known as a perpetual carp.',
+            exampleCN: '他是个出了名的吹毛求疵者。',
+        },
+    ], 'carp');
+
+    assert.deepEqual(senses.map(sense => sense.cnMeaning), ['鲤鱼', '吹毛求疵']);
+    assert.equal(senses[1].example, 'He was known as a perpetual carp.');
+    assert.equal(senses[1].exampleCN, '他是个出了名的吹毛求疵者。');
+});
+
+test('merges cross-POS cards with nearly identical English definitions', () => {
+    const senses = normalizeDictionarySenses([
+        { partOfSpeech: 'adjective', definition: 'moving at high speed', cnMeaning: '快的' },
+        { partOfSpeech: 'adverb', definition: 'at high speed', cnMeaning: '快地' },
+        { partOfSpeech: 'verb', definition: 'to eat no food for a period of time', cnMeaning: '斋戒' },
+    ], 'fast');
+
+    assert.deepEqual(senses.map(sense => sense.cnMeaning), ['快的', '斋戒']);
+});
+
+test('keeps genuinely distinct senses with different definitions', () => {
+    const senses = normalizeDictionarySenses([
+        { partOfSpeech: 'adjective', definition: 'giving out or reflecting light', cnMeaning: '明亮的' },
+        { partOfSpeech: 'adjective', definition: 'intelligent and quick to learn', cnMeaning: '聪明的' },
+    ], 'bright');
+
+    assert.deepEqual(senses.map(sense => sense.cnMeaning), ['明亮的', '聪明的']);
+});

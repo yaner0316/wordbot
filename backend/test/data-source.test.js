@@ -505,6 +505,19 @@ test('formal progress updates authoritative challenge instead of legacy quiz ses
     assert.deepEqual(calls, [['qiuqiu', 'real-authoritative-1', { currentQuestion: 5, answers: [{ option: 0 }] }]]);
 });
 
+test('formal progress returns null when challenge is no longer active', async () => {
+    const dataSource = loadDataSource({
+        supabaseExports: {
+            updateFormalQuizChallengeProgress: async () => null,
+            updateQuizSessionProgress: async () => { throw new Error('LEGACY_PROGRESS_MUST_NOT_BE_USED'); },
+        },
+    });
+    const result = await dataSource.updateQuizSessionProgress('qiuqiu', 'real-inactive-1', {
+        currentQuestion: 1, answers: [0], baseRevision: 0,
+    });
+    assert.equal(result, null);
+});
+
 test('formal submission rejects ten-question fallback or cache-id-less sessions', async () => {
     const validQuestion = index => ({
         type: 1,
