@@ -308,24 +308,7 @@ async function getUserByUsername(username) {
 }
 
 async function getPartsOfSpeechByWordId(wordIds) {
-    if (!wordIds.length) return new Map();
-    const rows = await fetchAllRows(
-        () => supabase
-            .from('word_parts_of_speech')
-            .select('word_id, position, parts_of_speech(code, display_name)')
-            .in('word_id', wordIds)
-            .order('position', { ascending: true }),
-        'getWordsForUser.partsOfSpeech'
-    );
-    const byWordId = new Map();
-    for (const row of rows) {
-        const part = row.parts_of_speech;
-        const value = part?.display_name || part?.code || '';
-        if (!value) continue;
-        if (!byWordId.has(row.word_id)) byWordId.set(row.word_id, []);
-        byWordId.get(row.word_id).push(value);
-    }
-    return byWordId;
+    return getPartsOfSpeechByWordIdWithClient(supabase, wordIds);
 }
 
 async function getWordsForUser(username, level) {
@@ -542,16 +525,48 @@ function isSubmittedHistoryAssessment(row) {
     return correctness === 'correct' || correctness === 'wrong';
 }
 
+function historyRowNeedsFeedback(row) {
+    if ((Number(row?.question_type) || 1) === 4) return false;
+    const hasOptionMeanings = Boolean(validChineseMeanings(row?.option_meanings));
+    const hasContextCN = Boolean(String(row?.context_zh || row?.contextCN || '').trim());
+    return !hasOptionMeanings || !hasContextCN;
+}
+
 async function getHistoryQuestionFeedbackWithClient(client, rows) {
-    const userIds = [...new Set((rows || []).map(row => String(row?.user_id || '').trim()).filter(Boolean))];
-    if (!userIds.length) return { byId: new Map(), byKey: new Map() };
-    const cacheRows = await fetchAllRows(
-        () => client
-            .from('question_cache')
-            .select('id, user_id, word_id, source_word_record_id, question_text, options, answer, context_zh, option_meanings')
-            .in('user_id', userIds),
-        'getQuizHistory.questionFeedback'
-    );
+    const targetRows = (rows || []).filter(historyRowNeedsFeedback);
+    if (!targetRows.length) return { byId: new Map(), byKey: new Map() };
+    const userIds = [...new Set(targetRows.map(row => String(row?.user_id || '').trim()).filter(Boolean))];
+    const wordIds = [...new Set(targetRows.map(row => String(row?.word_id || '').trim()).filter(Boolean))];
+    const sourceQuestionIds = [...new Set(targetRows.map(row => String(row?.source_question_id || '').trim()).filter(Boolean))];
+    if (!userIds.length || (!wordIds.length && !sourceQuestionIds.length)) {
+        return { byId: new Map(), byKey: new Map() };
+    }
+    const queries = [];
+    for (let offset = 0; offset < wordIds.length; offset += 100) {
+        const batch = wordIds.slice(offset, offset + 100);
+        queries.push(fetchAllRows(
+            () => client
+                .from('question_cache')
+                .select('id, user_id, word_id, source_word_record_id, question_text, options, answer, context_zh, option_meanings')
+                .in('user_id', userIds)
+                .in('word_id', batch),
+            'getQuizHistory.questionFeedback'
+        ));
+    }
+    const missingWordRowIds = targetRows
+        .filter(row => !String(row?.word_id || '').trim() && String(row?.source_question_id || '').trim())
+        .map(row => String(row.source_question_id).trim());
+    for (let offset = 0; offset < missingWordRowIds.length; offset += 100) {
+        const batch = missingWordRowIds.slice(offset, offset + 100);
+        queries.push(fetchAllRows(
+            () => client
+                .from('question_cache')
+                .select('id, user_id, word_id, source_word_record_id, question_text, options, answer, context_zh, option_meanings')
+                .in('id', batch),
+            'getQuizHistory.questionFeedback'
+        ));
+    }
+    const cacheRows = (await Promise.all(queries)).flat();
     const byId = new Map();
     const rowsByKey = new Map();
     for (const cacheRow of cacheRows) {
@@ -638,17 +653,22 @@ function toHistoryQuestion(row, feedback = {}, word = {}) {
 
 async function getQuizHistoryWithClient(client, username, mode = 'real') {
     const normalizedMode = normalizeAssessmentMode(mode);
-    const rows = (await getAssessmentsForUserWithClient(client, username))
-        .filter(isSubmittedHistoryAssessment);
-    const feedback = await getHistoryQuestionFeedbackWithClient(client, rows);
-    const wordsById = await getWordsByIdWithClient(client, rows.map(row => row.word_id));
+    const modeRows = (await getAssessmentsForUserWithClient(client, username))
+        .filter(row => {
+            if (!isSubmittedHistoryAssessment(row)) return false;
+            const rowMode = row.assessment_kind === 'practice' ? 'practice' : getAssessmentMode(row.test_id);
+            if (rowMode !== normalizedMode) return false;
+            if (normalizedMode === 'real' && row.is_real_assessment === false) return false;
+            return Boolean(String(row.test_id || '').trim());
+        });
+    if (!modeRows.length) return [];
+    const [feedback, wordsById] = await Promise.all([
+        getHistoryQuestionFeedbackWithClient(client, modeRows),
+        getWordsByIdWithClient(client, modeRows.map(row => row.word_id)),
+    ]);
     const groups = new Map();
-    for (const row of rows) {
-        const rowMode = row.assessment_kind === 'practice' ? 'practice' : getAssessmentMode(row.test_id);
-        if (rowMode !== normalizedMode) continue;
-        if (normalizedMode === 'real' && row.is_real_assessment === false) continue;
+    for (const row of modeRows) {
         const testId = String(row.test_id || '').trim();
-        if (!testId) continue;
         if (!groups.has(testId)) {
             groups.set(testId, { testId, mode: normalizedMode, time: 0, questions: [], correct: 0, total: 0, ...(row.source_test_id ? {sourceTestId:row.source_test_id} : {}) });
         }
@@ -738,15 +758,21 @@ async function getAssessmentsByTestIdWithClient(client, testId) {
 }
 
 async function getPartsOfSpeechByWordIdWithClient(client, wordIds) {
-    if (!wordIds.length) return new Map();
-    const rows = await fetchAllRows(
-        () => client
-            .from('word_parts_of_speech')
-            .select('word_id, position, parts_of_speech(code, display_name)')
-            .in('word_id', wordIds)
-            .order('position', { ascending: true }),
-        'getWordsForUser.partsOfSpeech'
-    );
+    const uniqueIds = [...new Set((wordIds || []).filter(Boolean))];
+    if (!uniqueIds.length) return new Map();
+    const batches = [];
+    for (let offset = 0; offset < uniqueIds.length; offset += 100) {
+        const batch = uniqueIds.slice(offset, offset + 100);
+        batches.push(fetchAllRows(
+            () => client
+                .from('word_parts_of_speech')
+                .select('word_id, position, parts_of_speech(code, display_name)')
+                .in('word_id', batch)
+                .order('position', { ascending: true }),
+            'getWordsForUser.partsOfSpeech'
+        ));
+    }
+    const rows = (await Promise.all(batches)).flat();
     const byWordId = new Map();
     for (const row of rows) {
         const part = row.parts_of_speech;
@@ -765,16 +791,18 @@ async function getWordsById(wordIds) {
 async function getWordsByIdWithClient(client, wordIds) {
     const uniqueIds = [...new Set(wordIds.filter(Boolean))];
     if (!uniqueIds.length) return new Map();
-    const rows = [];
+    const batches = [];
     for (let offset = 0; offset < uniqueIds.length; offset += 100) {
-        rows.push(...await fetchAllRows(
+        const batch = uniqueIds.slice(offset, offset + 100);
+        batches.push(fetchAllRows(
             () => client
                 .from('words')
                 .select('id, feishu_record_id, word, meaning_zh, context_zh, user_id, mastery_status, question_generation_version, deleted_at')
-                .in('id', uniqueIds.slice(offset, offset + 100)),
+                .in('id', batch),
             'getQuestionCache.words'
         ));
     }
+    const rows = (await Promise.all(batches)).flat();
     return new Map(rows.map((row) => [row.id, row]));
 }
 

@@ -1,5 +1,5 @@
 const { getAssessmentMode } = require('./assessment-mode');
-const { evaluateMeaningAnswer, evaluateMultiMeaningCorrect } = require('./meaning-review');
+const { evaluateMeaningAnswer, evaluateMultiMeaningCorrect, splitMeaningParts } = require('./meaning-review');
 const { cleanContextualMeaning } = require('./context-meaning');
 const { buildReviewRecordFields } = require('./review-record');
 const {
@@ -438,7 +438,17 @@ function createReviewService({
                 let submitted, correct, yourTexts;
                 const word = fieldValue(record.fields?.word);
                 if (expectedMeanings) {
-                    yourTexts = (answer.texts || []).map(t => String(t ?? '').trim());
+                    const rawTexts = Array.isArray(answer.texts) && answer.texts.length
+                        ? answer.texts
+                        : (answer.text !== undefined && answer.text !== null
+                            ? (() => {
+                                const text = String(answer.text).trim();
+                                if (!text) return [];
+                                const parts = splitMeaningParts(text);
+                                return parts.length > 1 ? parts : [text];
+                            })()
+                            : []);
+                    yourTexts = rawTexts.map(t => String(t ?? '').trim());
                     correct = await evaluateMultiMeaningCorrect({
                         word,
                         submittedTexts: yourTexts,

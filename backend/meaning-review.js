@@ -19,7 +19,9 @@ function normalizeMeaningText(value) {
 
 function splitMeaningParts(value) {
     return String(value || '')
-        .split(/[\uFF1B;\uFF0C,\u3002\u3001\/\\|]/)
+        .replace(/(?:^|\s)(?:[1-9]\d*[.．、)]|[\u2460-\u2473])/g, ' ')
+        .replace(/\b(?:n|v|vt|vi|adj|adv|prep|pron|conj|int|interj|det|art|num|aux|pl)\.\s*/gi, ' ')
+        .split(/[\uFF1B;\uFF0C,\u3002\u3001\/\\|\s]+/)
         .map(part => part.trim())
         .filter(Boolean);
 }
@@ -92,6 +94,7 @@ function buildMeaningJudgePrompt({ word, answer, expectedMeaning }) {
         'Judge whether a student\'s Chinese answer accurately expresses the core meaning of the English word and reference Chinese meaning.',
         'Return strict JSON only: {"correct": true} or {"correct": false}.',
         'Accept valid single-character or concise core Chinese translations (for example: word="poetry", reference="诗歌", answer="诗" -> true) and close synonyms (for example: "开心" for "高兴的" -> true).',
+        'When the reference meaning lists multiple senses, accept them in any order (for example: reference="集会；装配", answer="装配；集会" -> true).',
         'Reject unrelated meanings, opposite meanings, or incomplete single-character fragments of a longer concept that do not stand alone (for example: word="pupil", reference="学生，尤指小学生。", answer="小" -> false).',
         `Word: ${JSON.stringify(String(word || '').trim())}`,
         `Reference meaning: ${JSON.stringify(String(expectedMeaning || '').trim())}`,
@@ -196,9 +199,27 @@ async function evaluateMultiMeaningCorrect({
     expectedMeanings,
     judgeMeaning = judgeMeaningWithMiniMax,
 } = {}) {
-    if (isMultiMeaningCorrect(submittedTexts, expectedMeanings)) return true;
-    if (!Array.isArray(submittedTexts) || !Array.isArray(expectedMeanings)) return false;
-    if (submittedTexts.length !== expectedMeanings.length) return false;
+    if (!Array.isArray(submittedTexts) || !Array.isArray(expectedMeanings) || !expectedMeanings.length) return false;
+    let candidateTexts = submittedTexts;
+    if (candidateTexts.length === 1 && expectedMeanings.length > 1) {
+        const splitParts = splitMeaningParts(candidateTexts[0]);
+        if (splitParts.length === expectedMeanings.length) {
+            candidateTexts = splitParts;
+        } else {
+            const singleInputMatchesAll = await Promise.all(
+                expectedMeanings.map(expected => evaluateMeaningAnswer({
+                    word,
+                    answer: candidateTexts[0],
+                    expectedMeaning: expected,
+                    judgeMeaning,
+                }))
+            );
+            if (singleInputMatchesAll.every(Boolean)) return true;
+            return false;
+        }
+    }
+    if (isMultiMeaningCorrect(candidateTexts, expectedMeanings)) return true;
+    if (candidateTexts.length !== expectedMeanings.length) return false;
 
     const pairMemo = new Map();
     const checkPair = async (submittedText, expectedMeaning) => {
@@ -219,7 +240,7 @@ async function evaluateMultiMeaningCorrect({
 
     for (const perm of getPermutations(expectedMeanings)) {
         const outcomes = await Promise.all(
-            perm.map((expected, i) => checkPair(submittedTexts[i], expected))
+            perm.map((expected, i) => checkPair(candidateTexts[i], expected))
         );
         if (outcomes.every(Boolean)) return true;
     }

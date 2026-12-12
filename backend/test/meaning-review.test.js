@@ -168,3 +168,26 @@ test('evaluateMultiMeaningCorrect falls back to semantic judge for missed senses
     });
     assert.equal(result, true);
 });
+
+test('accepts multi-meaning answers written in reverse order regardless of separator', async () => {
+    assert.equal(isMeaningAnswerCorrect('装配；集会', '集会；装配'), true);
+    assert.equal(isMeaningAnswerCorrect('装配 集会', '集会 装配'), true);
+    assert.equal(isMeaningAnswerCorrect('装配；集会', '1. 集会 2. 装配'), true);
+    assert.equal(isMeaningAnswerCorrect('装配；集会', 'n. 集会；装配'), true);
+    assert.equal(
+        await evaluateMultiMeaningCorrect({
+            word: 'assembly',
+            submittedTexts: ['装配', '集会'],
+            expectedMeanings: ['集会', '装配'],
+        }),
+        true
+    );
+    assert.equal(
+        await evaluateMultiMeaningCorrect({
+            word: 'assembly',
+            submittedTexts: ['装配；集会'],
+            expectedMeanings: ['集会', '装配'],
+        }),
+        true
+    );
+});

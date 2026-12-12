@@ -11,6 +11,10 @@ const POS_ALIASES = Object.freeze({
 });
 
 const GLOSS_LIMIT = 20;
+const SENSE_CACHE_MAX_SIZE = 500;
+const SENSE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const dictionarySenseCache = new Map();
+const inFlightDictionaryLookups = new Map();
 const DEFINITION_STOPWORDS = new Set([
     'a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', 'for', 'with', 'by', 'from',
     'or', 'and', 'as', 'is', 'are', 'be', 'being', 'that', 'who', 'which', 'what',
@@ -126,9 +130,29 @@ function normalizeDictionarySenses(entries, word = '') {
     return senses;
 }
 
-async function lookupDictionarySenses(word, { request = requestChineseSenses, allowSuggestion = true } = {}) {
-    const normalized = normalizeLookupWord(word);
-    if (normalized.length > 80) throw new Error('DICTIONARY_WORD_REQUIRED');
+function cloneSenses(senses) {
+    return (Array.isArray(senses) ? senses : []).map(sense => ({ ...sense }));
+}
+
+function getCachedDictionaryEntry(word) {
+    const entry = dictionarySenseCache.get(word);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+        dictionarySenseCache.delete(word);
+        return null;
+    }
+    return entry;
+}
+
+function setCachedDictionaryEntry(word, entry) {
+    if (dictionarySenseCache.size >= SENSE_CACHE_MAX_SIZE) {
+        const oldestKey = dictionarySenseCache.keys().next().value;
+        if (oldestKey !== undefined) dictionarySenseCache.delete(oldestKey);
+    }
+    dictionarySenseCache.set(word, { ...entry, expiresAt: Date.now() + SENSE_CACHE_TTL_MS });
+}
+
+async function lookupDictionarySensesUncached(normalized, { request, allowSuggestion }) {
     const prompt = [
         '你是一名严谨的英汉学习词典编者，读者是中小学生。',
         '任务：判断这个词有几个孩子需要分别学习的常用核心意思。一个意思一张卡。',
@@ -164,6 +188,50 @@ async function lookupDictionarySenses(word, { request = requestChineseSenses, al
         if (senses.length) return senses;
     }
     throw new Error('DICTIONARY_LOOKUP_FAILED');
+}
+
+async function lookupDictionarySenses(word, { request = requestChineseSenses, allowSuggestion = true } = {}) {
+    const normalized = normalizeLookupWord(word);
+    if (normalized.length > 80) throw new Error('DICTIONARY_WORD_REQUIRED');
+    if (request !== requestChineseSenses) {
+        return lookupDictionarySensesUncached(normalized, { request, allowSuggestion });
+    }
+    const cached = getCachedDictionaryEntry(normalized);
+    if (cached) {
+        if (cached.type === 'senses') return cloneSenses(cached.senses);
+        if (cached.type === 'suggestion') {
+            if (!allowSuggestion) throw new Error('DICTIONARY_SENSES_NOT_FOUND');
+            throw Object.assign(new Error('DICTIONARY_SPELLING_SUGGESTION'), {
+                code: 'DICTIONARY_SPELLING_SUGGESTION',
+                suggestion: { word: cached.suggestion.word, senses: cloneSenses(cached.suggestion.senses) },
+            });
+        }
+    }
+    const inFlightKey = `${normalized}:${allowSuggestion ? '1' : '0'}`;
+    if (inFlightDictionaryLookups.has(inFlightKey)) {
+        const result = await inFlightDictionaryLookups.get(inFlightKey);
+        return cloneSenses(result);
+    }
+    const promise = (async () => {
+        try {
+            const senses = await lookupDictionarySensesUncached(normalized, { request, allowSuggestion });
+            setCachedDictionaryEntry(normalized, { type: 'senses', senses: cloneSenses(senses) });
+            return senses;
+        } catch (error) {
+            if (error?.code === 'DICTIONARY_SPELLING_SUGGESTION' && error.suggestion) {
+                setCachedDictionaryEntry(normalized, {
+                    type: 'suggestion',
+                    suggestion: { word: error.suggestion.word, senses: cloneSenses(error.suggestion.senses) },
+                });
+            }
+            throw error;
+        } finally {
+            inFlightDictionaryLookups.delete(inFlightKey);
+        }
+    })();
+    inFlightDictionaryLookups.set(inFlightKey, promise);
+    const senses = await promise;
+    return cloneSenses(senses);
 }
 
 module.exports = { lookupDictionarySenses, normalizeDictionarySenses };

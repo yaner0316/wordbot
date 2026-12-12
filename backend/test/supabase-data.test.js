@@ -4802,3 +4802,38 @@ test('word creation preserves a qualified concise label without changing meaning
     assert.equal(result.meaning_zh, label);
     assert.equal(result.meaning_en, 'a leader or upper part');
 });
+
+test('getWordsForUser chunks parts_of_speech queries when a learner has more than 100 words', async () => {
+    const words = Array.from({ length: 205 }, (_, i) => ({
+        id: `word-${i + 1}`,
+        user_id: 'user-1',
+        word: `word${i + 1}`,
+        meaning_zh: `释义${i + 1}`,
+        mastery_status: 'pending',
+    }));
+    const client = createFakeSupabase({
+        users: [{ id: 'user-1', username: 'yusi', username_key: 'yusi' }],
+        words,
+        word_parts_of_speech: [
+            { word_id: 'word-1', position: 0, parts_of_speech: { code: 'n', display_name: '名词' } },
+            { word_id: 'word-205', position: 0, parts_of_speech: { code: 'v', display_name: '动词' } },
+        ],
+    });
+    const inSizes = [];
+    const originalFrom = client.from.bind(client);
+    client.from = (table) => {
+        const builder = originalFrom(table);
+        if (table !== 'word_parts_of_speech') return builder;
+        const originalIn = builder.in.bind(builder);
+        builder.in = (column, values) => {
+            if (column === 'word_id') inSizes.push(values.length);
+            return originalIn(column, values);
+        };
+        return builder;
+    };
+    const loaded = await createSupabaseDataAdapter(client).getWordsForUser('yusi');
+    assert.equal(loaded.length, 205);
+    assert.deepEqual(inSizes, [100, 100, 5]);
+    assert.equal(loaded.find(w => w.id === 'word-1').POS, '名词');
+    assert.equal(loaded.find(w => w.id === 'word-205').POS, '动词');
+});
