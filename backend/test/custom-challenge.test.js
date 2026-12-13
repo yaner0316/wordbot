@@ -12,7 +12,7 @@ function fixture(count = 12, missing = []) {
     level: '中学', round_type: 'primary', quality_status: 'ready', ai_audit_status: 'approved', cache_state: 'active',
     variant_slot: slot, question_fingerprint: `fp-${i}-${slot}`, question_type: '1',
     question_text: `Variant ${slot} uses _____ naturally in context.`, context_zh: '这是练习中的完整中文句子。',
-    options: [`A. ${w.word}`, `B. alpha${slot}`, `C. bravo${slot}`, `D. charlie${slot}`], answer: 'A',
+    options: [`A. ${w.word}`, `B. alpha${i}_${slot}`, `C. bravo${i}_${slot}`, `D. charlie${i}_${slot}`], answer: 'A',
     option_meanings: ['释义', '阿尔法', '布拉沃', '查理'], correct_meaning: w.meaning_zh, used_count: 0,
   }))).map(row=>require('./current-policy-fixture').attestRow(row));
   const displays = [];
