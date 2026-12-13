@@ -4,10 +4,40 @@ const { requestChineseSenses } = require('./supabase-translations');
 
 const POS_PATTERN = /^(noun|verb|adjective|adverb|preposition|pronoun|conjunction|interjection|determiner|phrase)$/;
 const POS_ALIASES = Object.freeze({
+    'n': 'noun',
+    'n.': 'noun',
+    'v': 'verb',
+    'v.': 'verb',
+    'vi': 'verb',
+    'vi.': 'verb',
+    'vt': 'verb',
+    'vt.': 'verb',
+    'intransitive verb': 'verb',
+    'transitive verb': 'verb',
+    'linking verb': 'verb',
+    'modal verb': 'verb',
+    'auxiliary verb': 'verb',
+    'adj': 'adjective',
+    'adj.': 'adjective',
+    'adv': 'adverb',
+    'adv.': 'adverb',
+    'prep': 'preposition',
+    'prep.': 'preposition',
+    'pron': 'pronoun',
+    'pron.': 'pronoun',
+    'conj': 'conjunction',
+    'conj.': 'conjunction',
+    'int': 'interjection',
+    'int.': 'interjection',
+    'interj': 'interjection',
+    'interj.': 'interjection',
+    'det': 'determiner',
+    'det.': 'determiner',
     'phrasal verb': 'phrase',
     'phrasal-verb': 'phrase',
     'verb phrase': 'phrase',
     'noun phrase': 'phrase',
+    'idiom': 'phrase',
 });
 
 const GLOSS_LIMIT = 20;
@@ -26,26 +56,47 @@ function normalizeLookupWord(value) {
     return word;
 }
 
+function normalizeChineseGloss(value) {
+    return String(value || '')
+        .trim()
+        .replace(/,/g, '，')
+        .replace(/;/g, '；')
+        .replace(/\(/g, '（')
+        .replace(/\)/g, '）')
+        .replace(/\s+/g, '')
+        .replace(/。+$/, '');
+}
+
 function mergeGloss(cnMeaning, aliases) {
-    if (!/^[\u3400-\u9fff，、；（）·]{1,20}$/.test(cnMeaning)) return cnMeaning;
-    let out = cnMeaning;
+    const base = normalizeChineseGloss(cnMeaning);
+    if (!/^[\u3400-\u9fff，、；（）·]{1,20}$/.test(base)) return base;
+    let out = base;
     for (const raw of Array.isArray(aliases) ? aliases : []) {
-        const alias = String(raw || '').trim();
+        const alias = normalizeChineseGloss(raw);
         if (!/^[\u3400-\u9fff，、（）·]{1,8}$/.test(alias)) continue;
-        if (alias === cnMeaning || out.includes(alias)) continue;
+        if (alias === base || out.includes(alias)) continue;
         if (out.length + 1 + alias.length > GLOSS_LIMIT) break;
         out += '；' + alias;
     }
     return out;
 }
 
-function chineseSenseStem(cnMeaning) {
-    const primary = String(cnMeaning || '').split(/[；;，,]/)[0].trim();
-    const stripped = primary.replace(/[的地理者性化]+$/, '');
-    return stripped.length >= 2 ? stripped : primary;
+function chineseSenseStems(cnMeaning) {
+    return String(cnMeaning || '')
+        .split(/[；;，,]/)
+        .map(part => part.trim())
+        .filter(Boolean)
+        .map(part => {
+            const noPrefix = part.replace(/^[使让令被]/, '');
+            const stripped = noPrefix.replace(/[的地理者性化]+$/, '');
+            return stripped.length >= 2 ? stripped : noPrefix;
+        })
+        .filter(stem => stem.length >= 2);
 }
 
 function stemEnglishToken(token) {
+    if (token.length > 5 && token.endsWith('ily')) return token.slice(0, -3) + 'y';
+    if (token.length > 4 && token.endsWith('ly')) return token.slice(0, -2);
     if (token.length > 5 && token.endsWith('ing')) return token.slice(0, -3);
     if (token.length > 4 && token.endsWith('ed')) return token.slice(0, -2);
     if (token.length > 4 && token.endsWith('es')) return token.slice(0, -2);
@@ -75,12 +126,27 @@ function definitionTokenOverlap(defA, defB) {
     return { ratio: shared / minSize, minSize };
 }
 
+function chineseCharOverlap(cnA, cnB) {
+    const charsA = new Set(String(cnA || '').replace(/[^\u3400-\u9fff]/g, '').split(''));
+    const charsB = new Set(String(cnB || '').replace(/[^\u3400-\u9fff]/g, '').split(''));
+    const minSize = Math.min(charsA.size, charsB.size);
+    if (minSize < 2) return 0;
+    let shared = 0;
+    for (const ch of charsA) {
+        if (charsB.has(ch)) shared++;
+    }
+    if (shared < 2) return 0;
+    return shared / minSize;
+}
+
 function isNearDuplicateSense(existing, candidate) {
     const { ratio, minSize } = definitionTokenOverlap(existing.definition, candidate.definition);
     if (minSize >= 2 && ratio >= 0.75) return true;
-    const stemA = chineseSenseStem(existing.cnMeaning);
-    const stemB = chineseSenseStem(candidate.cnMeaning);
-    if (stemA.length >= 2 && stemA === stemB && ratio >= 0.4) return true;
+    const stemsA = chineseSenseStems(existing.cnMeaning);
+    const stemsB = chineseSenseStems(candidate.cnMeaning);
+    const hasStemMatch = stemsA.some(a => stemsB.some(b => a === b || (a.length >= 2 && b.length >= 2 && (a.includes(b) || b.includes(a)))));
+    if (hasStemMatch && ratio >= 0.25) return true;
+    if (chineseCharOverlap(existing.cnMeaning, candidate.cnMeaning) >= 0.5 && ratio >= 0.3) return true;
     return false;
 }
 
@@ -125,7 +191,7 @@ function normalizeDictionarySenses(entries, word = '') {
             continue;
         }
         senses.push(candidate);
-        if (senses.length === 8) break;
+        if (senses.length === 5) break;
     }
     return senses;
 }
@@ -152,6 +218,23 @@ function setCachedDictionaryEntry(word, entry) {
     dictionarySenseCache.set(word, { ...entry, expiresAt: Date.now() + SENSE_CACHE_TTL_MS });
 }
 
+function parseDictionaryJsonResponse(raw) {
+    const cleaned = String(raw || '').replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
+    try {
+        return JSON.parse(cleaned);
+    } catch {
+        const arrayMatch = cleaned.match(/\[[\s\S]*\]/);
+        if (arrayMatch) {
+            try { return JSON.parse(arrayMatch[0]); } catch { /* fall through */ }
+        }
+        const objectMatch = cleaned.match(/\{[\s\S]*\}/);
+        if (objectMatch) {
+            try { return JSON.parse(objectMatch[0]); } catch { /* fall through */ }
+        }
+        return null;
+    }
+}
+
 async function lookupDictionarySensesUncached(normalized, { request, allowSuggestion }) {
     const prompt = [
         '你是一名严谨的英汉学习词典编者，读者是中小学生。',
@@ -160,7 +243,7 @@ async function lookupDictionarySensesUncached(normalized, { request, allowSugges
         JSON.stringify(normalized),
         '1. 一张卡只讲一个意思、只给一个英文释义。不得把不能互换的两个意思写进同一张卡，也不得用分号在英文释义里并列不同概念。',
         '2. 同一个意思有多个常用中文译名时，cnMeaning 写最常用的一个（≤8字），其余放 aliases（每个≤8字，最多3个）。词性不同但意思相同的（如 fast 的“快的/快地”）合并成一张卡，partOfSpeech 填最常用的一个，usageNote 里注明另一种词性。',
-        '3. 只收录中小学生/日常英语中常用、独立的义项；极罕见、古旧或生僻的词性/指代派生（如把动词义硬拆出一个罕见的“……者”名词义项，或把同一词根拆成“……的 / ……地”）不要单独列卡。通常1至3张，确有更多常用独立意思时最多5张。',
+        '3. 只收录中小学生/日常英语中常用、独立的义项；极罕见、古旧或生僻的词性/指代派生（如把动词义硬拆出一个罕见的“……者”名词义项，或把同一词根拆成“……的 / ……地”）、及物与不及物对立（如“爆炸”与“使爆炸”、“增加”与“使增加”）以及表达同一核心意思的近义微差不要单独列卡，合并成一张卡即可。通常1至3张，确有更多常用独立意思时最多5张。',
         '4. 每张卡包含 cnMeaning、aliases、definition、partOfSpeech（小写全称；短语一律用 phrase）、usageNote（全中文≤60字，说明适用场景或搭配、词性差异）、example 与 exampleCN（只体现这一个意思的完整例句及准确翻译；无法确定自然用法时省略例句）。',
         '正例：extremely → 一张卡“极其”，aliases ["非常","极度"]。',
         '正例：fast → 一张卡“快的”，aliases ["快地"]，usageNote 注明也可作副词。',
@@ -170,10 +253,21 @@ async function lookupDictionarySensesUncached(normalized, { request, allowSugges
         allowSuggestion ? '如果输入明显拼错且有可信的目标词，只返回对象 {"suggestedWord":"正确英文拼写"}；无法判断返回 []。' : '如果输入拼写无效或无法确定义项，只返回 []。',
         '只返回 JSON 数组，不要解释。',
     ].join('\n');
+    let lastError = null;
     for (let attempt = 0; attempt < 2; attempt++) {
-        const raw = await request(prompt);
-        let parsed;
-        try { parsed = JSON.parse(String(raw).replace(/^```(?:json)?\s*|\s*```$/gi, '').trim()); } catch { continue; }
+        let raw;
+        try {
+            raw = await request(prompt);
+        } catch (error) {
+            lastError = error;
+            if (attempt === 0) {
+                await new Promise(resolve => setTimeout(resolve, 600));
+                continue;
+            }
+            throw error;
+        }
+        const parsed = parseDictionaryJsonResponse(raw);
+        if (!parsed) continue;
         if (Array.isArray(parsed) && !parsed.length) throw new Error('DICTIONARY_SENSES_NOT_FOUND');
         if (typeof parsed?.suggestedWord === 'string') {
             const candidate = parsed.suggestedWord.trim();
@@ -187,6 +281,7 @@ async function lookupDictionarySensesUncached(normalized, { request, allowSugges
         const senses = normalizeDictionarySenses(parsed, normalized);
         if (senses.length) return senses;
     }
+    if (lastError) throw lastError;
     throw new Error('DICTIONARY_LOOKUP_FAILED');
 }
 

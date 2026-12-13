@@ -197,3 +197,27 @@ test('keeps genuinely distinct senses with different definitions', () => {
 
     assert.deepEqual(senses.map(sense => sense.cnMeaning), ['明亮的', '聪明的']);
 });
+
+test('accepts verb subtype POS labels, normalizes Chinese punctuation, and extracts wrapped JSON', async () => {
+    const senses = await lookupDictionarySenses('explode', {
+        request: async () => '结果如下：\n```json\n' + JSON.stringify([
+            { partOfSpeech: 'intransitive verb', definition: 'to burst violently and noisily', cnMeaning: '爆炸, 爆裂。' },
+            { partOfSpeech: 'vt.', definition: 'to increase very rapidly in number', cnMeaning: '激增' },
+        ]) + '\n```',
+    });
+
+    assert.deepEqual(senses.map(s => ({ pos: s.partOfSpeech, cn: s.cnMeaning })), [
+        { pos: 'verb', cn: '爆炸，爆裂' },
+        { pos: 'verb', cn: '激增' },
+    ]);
+});
+
+test('merges transitive/intransitive near-duplicate senses like 爆炸 and 使爆炸', () => {
+    const senses = normalizeDictionarySenses([
+        { partOfSpeech: 'verb', definition: 'to burst violently with a loud noise', cnMeaning: '爆炸' },
+        { partOfSpeech: 'transitive verb', definition: 'to cause something to burst violently with a loud noise', cnMeaning: '使爆炸' },
+        { partOfSpeech: 'verb', definition: 'to increase very rapidly in amount or degree', cnMeaning: '激增' },
+    ], 'explode');
+
+    assert.deepEqual(senses.map(sense => sense.cnMeaning), ['爆炸', '激增']);
+});
