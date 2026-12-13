@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const {hasCurrentQuestionPolicy}=require('./question-policy');
 'use strict';
 
@@ -191,9 +192,19 @@ function createSupabaseWordLoader({ client } = {}) {
         const {data: vocabulary,error:vocabularyError}=await supabase.from(WORD_TABLE).select('word,mastery_status')
             .eq('user_id',exactUserId).is('deleted_at',null).limit(200);
         throwSupabaseError(vocabularyError,'questionGeneration.loadLearnerVocabulary');
+        const shuffleWords = list => {
+            const copy = [...list];
+            for (let i = copy.length - 1; i > 0; i--) {
+                const j = crypto.randomInt(i + 1);
+                [copy[i], copy[j]] = [copy[j], copy[i]];
+            }
+            return copy;
+        };
+        const learnedVocab = (vocabulary || []).filter(item => ['recognized', 'consolidating', 'mastered'].includes(item.mastery_status));
+        const otherVocab = (vocabulary || []).filter(item => !['recognized', 'consolidating', 'mastered'].includes(item.mastery_status));
         return {
             ...data,
-            learnerVocabulary:(vocabulary || []).sort((a,b)=>Number(['recognized','consolidating','mastered'].includes(b.mastery_status))-Number(['recognized','consolidating','mastered'].includes(a.mastery_status))).map(item=>item.word),
+            learnerVocabulary: [...shuffleWords(learnedVocab), ...shuffleWords(otherVocab)].map(item => item.word),
             excludedQuestionStems: (displays || []).map(row=>row.stem),
             cachedVariants: (cached || []).filter(row => row.level === level && !getCacheQuestionReadinessIssues({
                 ...row, user:exactUserId, word:data.word, word_record_id:exactWordId, context_cn:row.context_zh,

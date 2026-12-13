@@ -206,3 +206,17 @@ test('earlier wrong meanings outrank a smaller yesterday cohort and block new me
     assert.ok(quiz.questions.every(question => Number(question.meaningId.slice(5)) < 12));
     assert.ok(quiz.questions.every(question => question.context === STEM(2)));
 });
+
+test('formal round deprioritizes other meanings of a word that is already in cooldown', async () => {
+    const library = fixture(12);
+    // word-0 and word-1 share the same English spelling 'assembly', and word-0 was just tested
+    library.words[0].word = 'assembly';
+    library.words[1].word = 'assembly';
+    library.assessments.push(answer(library.words[0], NOW - 60 * 1000, 'wrong'));
+    show(library, library.words[0], NOW - 60 * 1000);
+
+    const quiz = await issue(library);
+    assert.equal(quiz.questions.length, 10);
+    assert.ok(!ids(quiz).includes('word-0'));
+    assert.ok(!ids(quiz).includes('word-1'));
+});

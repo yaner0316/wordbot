@@ -372,11 +372,18 @@ function yesterdayPreferenceIds(assessmentRecords, displayEvents, now) {
 function planSystemFormalRound({ candidates, assessmentRecords, displayEvents, issuableRecordIds, now, limit = 10 }) {
     const intended = Math.min(limit, candidates.length);
     const cooldownReady = candidates.filter(item => item.eligible);
+    const coolingWords = new Set(
+        candidates
+            .filter(item => !item.eligible && item.word)
+            .map(item => String(item.word).trim().toLowerCase())
+    );
     const issuable = new Set(issuableRecordIds);
     const bucket = formalRoundBucket(assessmentRecords);
     const yesterday = yesterdayPreferenceIds(assessmentRecords, displayEvents, now);
+    const wordKey = item => String(item.word || '').trim().toLowerCase();
     const ranked = [...cooldownReady].sort((left, right) =>
-        bucket(left.recordId) - bucket(right.recordId)
+        Number(coolingWords.has(wordKey(left))) - Number(coolingWords.has(wordKey(right)))
+        || bucket(left.recordId) - bucket(right.recordId)
         || Number(yesterday.has(right.recordId)) - Number(yesterday.has(left.recordId))
         || left.recordId.localeCompare(right.recordId));
     const selected = ranked.filter(item => issuable.has(item.recordId)).slice(0, intended);

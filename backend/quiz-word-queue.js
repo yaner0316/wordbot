@@ -380,27 +380,42 @@ function selectCachedQuestionsForWordQueue({
     const pairCheckedRows = requireReadyPair ? filterRowsInValidReadyPrimaryPairs(storedRows) : storedRows;
     const normalizedRows = pairCheckedRows.filter(row =>
         isCacheRowAvailable(row, now));
-    const byRecordId = new Map();
+    const candidatesByRecordId = new Map();
     for (const row of normalizedRows) {
         const excluded = new Set([...(recentQuestionTextsByWord.get(row.wordRecordId) || [])].map(normalizeMasteryStem));
         if (excluded.has(normalizeMasteryStem(row.question.context))) continue;
-        const current = byRecordId.get(row.wordRecordId);
-        if (!current || row.usedCount < current.usedCount) {
-            byRecordId.set(row.wordRecordId, row);
-        }
+        if (!candidatesByRecordId.has(row.wordRecordId)) candidatesByRecordId.set(row.wordRecordId, []);
+        candidatesByRecordId.get(row.wordRecordId).push(row);
     }
+    for (const list of candidatesByRecordId.values()) {
+        list.sort((left, right) => left.usedCount - right.usedCount);
+    }
+    const rowDistractors = row => {
+        const answerIdx = 'ABCD'.indexOf(String(row?.question?.answer || '').trim().toUpperCase());
+        return (Array.isArray(row?.question?.options) ? row.question.options : [])
+            .filter((_, index) => index !== answerIdx)
+            .map(opt => String(opt || '').replace(/^[A-D]\.\s*/, '').trim().toLowerCase())
+            .filter(Boolean);
+    };
     const selected = [];
     const selectedIds = new Set();
+    const usedDistractors = new Set();
     const counts = { 1: 0, 2: 0, 3: 0 };
     for (const recordId of queue || []) {
         if (selected.length >= limit) break;
-        const row = byRecordId.get(recordId);
-        if (!row || !allowed.has(row.type)) continue;
+        const candidates = (candidatesByRecordId.get(recordId) || [])
+            .filter(candidate => allowed.has(candidate.type) && (counts[candidate.type] || 0) < (quota[candidate.type] || 0));
+        if (!candidates.length) continue;
+        const row = [...candidates].sort((left, right) => {
+            const leftOverlap = rowDistractors(left).filter(d => usedDistractors.has(d)).length;
+            const rightOverlap = rowDistractors(right).filter(d => usedDistractors.has(d)).length;
+            return leftOverlap - rightOverlap || left.usedCount - right.usedCount;
+        })[0];
         const key = row.recordId || row.wordRecordId || `${row.word}:${row.type}`;
         if (selectedIds.has(key)) continue;
-        if ((counts[row.type] || 0) >= (quota[row.type] || 0)) continue;
         selected.push(row);
         selectedIds.add(key);
+        for (const d of rowDistractors(row)) usedDistractors.add(d);
         counts[row.type] = (counts[row.type] || 0) + 1;
     }
     return selected.map(row => ({

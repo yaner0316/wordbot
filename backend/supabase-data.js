@@ -2601,10 +2601,34 @@ async function submitReviewRoundWithClient(client, { userId, reviewId, answers }
     if (!rows.every(row => row.user_id === user.id)) throw new Error('Review source does not belong to current user');
     const sorted = await activeReviewRows(client,user.id,rows);
     if (!sorted.length) return {reviewId,complete:true,reason:'archived_words',results:[],correct:0,total:0,remainingRecordIds:[]};
+    if (sorted.every(isSubmittedAssessmentRow)) {
+        const results = sorted.map((row, index) => ({
+            q: index + 1,
+            word: row.word_snapshot || '',
+            recordId: row.source_word_record_id || row.word_id || '',
+            your: String(row.submitted_answer || '').trim(),
+            answer: String(row.correct_answer || '').trim(),
+            correct: isCorrectAssessmentRow(row),
+            confidence: row.answer_confidence || '',
+        }));
+        const summary = summarizeReviewRound(results);
+        const total = results.length;
+        const correct = results.filter(result => result.correct).length;
+        return {
+            mode: getAssessmentMode(reviewId),
+            results,
+            correct,
+            total,
+            accuracy: total ? ((correct / total) * 100).toFixed(1) + '%' : '0.0%',
+            masteredWords: [],
+            ...summary,
+            reviewId,
+            sourceTestId: sorted[0].source_test_id || '',
+            round: Number(sorted[0].review_round || 1),
+        };
+    }
     if (!Array.isArray(answers) || answers.length !== sorted.length) throw new Error('REVIEW_WORDS_CHANGED_RELOAD');
-    const results = [];
-    for (let index = 0; index < sorted.length; index++) {
-        const row = sorted[index];
+    const evaluated = await Promise.all(sorted.map(async (row, index) => {
         const answer = answers?.[index] || {};
         const submitted = String(answer.text ?? '').trim();
         const expected = String(row.correct_answer || '').trim();
@@ -2613,37 +2637,38 @@ async function submitReviewRoundWithClient(client, { userId, reviewId, answers }
             answer: submitted,
             expectedMeaning: expected,
         });
+        return {
+            row,
+            submitted,
+            confidence: answer.confidence || 'sure',
+            result: {
+                q: index + 1,
+                word: row.word_snapshot || '',
+                recordId: row.source_word_record_id || row.word_id || '',
+                your: submitted,
+                answer: expected,
+                correct,
+                confidence: answer.confidence || '',
+            },
+        };
+    }));
+    const results = evaluated.map(item => item.result);
+    const summary = summarizeReviewRound(results);
+    await Promise.all(evaluated.map(async ({ row, submitted, confidence, result }) => {
         const { data, error } = await client
             .from('assessments')
             .update({
                 submitted_answer: submitted,
-                answer_confidence: answer.confidence || 'sure',
-                is_correct: correct ? 'correct' : 'wrong',
+                answer_confidence: confidence,
+                is_correct: result.correct ? 'correct' : 'wrong',
+                review_status: summary.status,
             })
             .eq('id', row.id)
             .select('*')
             .single();
         ensureNoError(error, 'submitReviewRound.updateAnswer');
-        results.push({
-            q: index + 1,
-            word: row.word_snapshot || '',
-            recordId: row.source_word_record_id || row.word_id || '',
-            your: submitted,
-            answer: expected,
-            correct,
-            confidence: answer.confidence || '',
-        });
         Object.assign(row, data || {});
-    }
-    const summary = summarizeReviewRound(results);
-    await Promise.all(sorted.map(row => client
-        .from('assessments')
-        .update({ review_status: summary.status })
-        .eq('id', row.id)
-        .select('*')
-        .single()
-        .then(({ error }) => ensureNoError(error, 'submitReviewRound.updateStatus'))
-    ));
+    }));
     const total = results.length;
     const correct = results.filter(result => result.correct).length;
     return {

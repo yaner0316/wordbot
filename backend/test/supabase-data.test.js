@@ -4837,3 +4837,46 @@ test('getWordsForUser chunks parts_of_speech queries when a learner has more tha
     assert.equal(loaded.find(w => w.id === 'word-1').POS, '名词');
     assert.equal(loaded.find(w => w.id === 'word-205').POS, '动词');
 });
+
+test('submitReviewRound updates rows in a single pass and is idempotent on retry', async () => {
+    const client = createFakeSupabase({
+        users: [{ id: 'user-1', username: 'qiuqiu', username_key: 'qiuqiu' }],
+        words: [
+            { id: 'w1', user_id: 'user-1', word: 'assembly', meaning_zh: '集会；装配' },
+            { id: 'w2', user_id: 'user-1', word: 'explode', meaning_zh: '爆炸' },
+        ],
+        assessments: [
+            { id: 'r1', user_id: 'user-1', word_id: 'w1', source_word_record_id: 'w1', test_id: 'real-review-r1', source_test_id: 'real-1', word_snapshot: 'assembly', question_type: '4', correct_answer: '集会；装配', submitted_answer: null, is_correct: null, assessed_at: '2026-12-13T00:00:01Z', review_status: 'active', review_round: '1', assessment_kind: 'review' },
+            { id: 'r2', user_id: 'user-1', word_id: 'w2', source_word_record_id: 'w2', test_id: 'real-review-r1', source_test_id: 'real-1', word_snapshot: 'explode', question_type: '4', correct_answer: '爆炸', submitted_answer: null, is_correct: null, assessed_at: '2026-12-13T00:00:02Z', review_status: 'active', review_round: '1', assessment_kind: 'review' },
+        ],
+    });
+    let updateCalls = 0;
+    const originalFrom = client.from.bind(client);
+    client.from = (table) => {
+        const builder = originalFrom(table);
+        if (table !== 'assessments') return builder;
+        const originalUpdate = builder.update.bind(builder);
+        builder.update = (values) => {
+            updateCalls++;
+            return originalUpdate(values);
+        };
+        return builder;
+    };
+    const adapter = createSupabaseDataAdapter(client);
+    const first = await adapter.submitReviewRound({
+        userId: 'qiuqiu',
+        reviewId: 'real-review-r1',
+        answers: [{ text: '装配；集会' }, { text: '爆炸' }],
+    });
+    assert.equal(first.correct, 2);
+    assert.equal(first.total, 2);
+    assert.equal(updateCalls, 2);
+
+    const retry = await adapter.submitReviewRound({
+        userId: 'qiuqiu',
+        reviewId: 'real-review-r1',
+        answers: [{ text: 'wrong' }, { text: 'wrong' }],
+    });
+    assert.equal(retry.correct, 2);
+    assert.equal(updateCalls, 2);
+});

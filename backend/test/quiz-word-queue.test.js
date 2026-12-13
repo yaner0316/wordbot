@@ -1064,3 +1064,46 @@ test('cached questions preserve canonical meaning IDs separately from Feishu rec
     });
     assert.deepEqual(selected.map(question => ({ recordId: question.record_id, meaningId: question.meaningId })), [{ recordId: 'rec-bank-finance', meaningId: 'word-finance-uuid' }]);
 });
+
+test('cached question selection avoids repeating distractors across questions in the same round', () => {
+    const selected = selectCachedQuestionsForWordQueue({
+        cacheRows: [
+            cache(1, {
+                fields: {
+                    word_record_id: 'rec-1',
+                    word: 'alpha',
+                    question_text: 'Stem 1 _____.',
+                    options: JSON.stringify(['A. alpha', 'B. business', 'C. tour guide', 'D. river']),
+                    answer: 'A',
+                    used_count: 0,
+                },
+            }),
+            cache(2, {
+                fields: {
+                    word_record_id: 'rec-2',
+                    word: 'beta',
+                    question_text: 'Stem 2a _____.',
+                    options: JSON.stringify(['A. beta', 'B. business', 'C. tour guide', 'D. mountain']),
+                    answer: 'A',
+                    used_count: 0,
+                },
+            }),
+            cache(3, {
+                fields: {
+                    word_record_id: 'rec-2',
+                    word: 'beta',
+                    question_text: 'Stem 2b _____.',
+                    options: JSON.stringify(['A. beta', 'B. library', 'C. museum', 'D. forest']),
+                    answer: 'A',
+                    used_count: 1,
+                },
+            }),
+        ],
+        queue: ['rec-1', 'rec-2'],
+        userId: 'student',
+        level: LEVEL,
+        limit: 2,
+    });
+    assert.equal(selected.length, 2);
+    assert.equal(selected[1].context, 'Stem 2b _____.');
+});
