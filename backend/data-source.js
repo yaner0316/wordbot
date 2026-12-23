@@ -206,17 +206,15 @@ function loadSupabaseDataSource() {
         return [];
     }
     async function generateQuiz(user, level, mode, selection = null) {
-        if (selection) {
-            const settings = await supabaseData.getUserLearningSettings(user);
-            level = settings.learningLevel || settings.level;
-            mode = selection.mode === 'custom' ? 'practice' : 'real';
-        }
+        if (selection) mode = selection.mode === 'custom' ? 'practice' : 'real';
         if (mode === 'practice' && selection?.mode !== 'custom') throw new Error('CHALLENGE_SELECTION_INVALID');
         const cachedMode = (mode || 'real') !== 'test';
         const formalChallengeReaderAvailable = typeof supabaseData.getActiveFormalQuizChallenge === 'function';
-        const activeFormalChallenge = cachedMode
-            ? await getActiveFormalQuizChallenge(user, {mode: mode || 'real'})
-            : null;
+        const [settings, activeFormalChallenge] = await Promise.all([
+            selection ? supabaseData.getUserLearningSettings(user) : Promise.resolve(null),
+            cachedMode ? getActiveFormalQuizChallenge(user, {mode: mode || 'real'}) : Promise.resolve(null),
+        ]);
+        if (settings) level = settings.learningLevel || settings.level;
         if (cachedMode && formalChallengeReaderAvailable && activeFormalChallenge?.unavailable) {
             return {
                 error: 'Formal challenge is not ready yet.', code: 'FORMAL_CHALLENGE_NOT_READY',

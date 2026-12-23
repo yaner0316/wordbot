@@ -314,6 +314,7 @@ function createFakeSupabase(seed = {}, options = {}) {
         return filters.every(filter => {
             if (filter.type === 'eq' && filter.column === 'session_state') return JSON.stringify(row.session_state) === filter.value;
             if (filter.type === 'eq') return row[filter.column] === filter.value;
+            if (filter.type === 'neq') return row[filter.column] !== filter.value;
             if (filter.type === 'in') return filter.values.includes(row[filter.column]);
             if (filter.type === 'is') return (row[filter.column] ?? null) === filter.value;
             if (filter.type === 'gt') return row[filter.column] > filter.value;
@@ -345,6 +346,7 @@ function createFakeSupabase(seed = {}, options = {}) {
         range() { return Promise.resolve(this._result()); }
         limit(count) { this.limitCount = count; return this; }
         eq(column, value) { this.filters.push({ type: 'eq', column, value }); return this; }
+        neq(column, value) { this.filters.push({ type: 'neq', column, value }); return this; }
         in(column, values) { this.filters.push({ type: 'in', column, values }); return this; }
         is(column, value) { this.filters.push({ type: 'is', column, value }); return this; }
         gt(column, value) { this.filters.push({ type: 'gt', column, value }); return this; }

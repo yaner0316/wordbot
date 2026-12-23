@@ -348,8 +348,65 @@ async function getWordsForUserWithClient(client, username, level) {
 // Formal challenge selection does not need the parts-of-speech join used by
 // the parent editor. Keep this path narrow so login/challenge generation does
 // not depend on a second table query.
-async function getQuizWordsForUserWithClient(client, username, level) {
-    const user = await getUserByUsernameWithClient(client, username);
+const QUIZ_ASSESSMENT_SELECT_COLUMNS = [
+    'id',
+    'feishu_record_id',
+    'user_id',
+    'word_id',
+    'source_word_record_id',
+    'test_id',
+    'assessment_kind',
+    'is_real_assessment',
+    'assessed_at',
+    'created_at',
+    'question_type',
+    'level',
+    'word_snapshot',
+    'question_text',
+    'correct_answer',
+    'submitted_answer',
+    'answer_confidence',
+    'is_correct',
+    'source',
+].join(', ');
+
+const QUESTION_CACHE_SELECT_COLUMNS = [
+    'id',
+    'feishu_record_id',
+    'user_id',
+    'word_id',
+    'source_word_record_id',
+    'level',
+    'round_type',
+    'quality_status',
+    'ai_audit_status',
+    'source_version',
+    'cache_state',
+    'variant_slot',
+    'question_fingerprint',
+    'available_from',
+    'question_type',
+    'question_text',
+    'context_zh',
+    'suffix',
+    'options',
+    'answer',
+    'option_meanings',
+    'teaching_analysis',
+    'correct_meaning',
+    'used_count',
+    'generated_at',
+].join(', ');
+
+async function resolveOptionalPreloadedUser(client, username, options = {}) {
+    if (options && Object.prototype.hasOwnProperty.call(options, 'user')) {
+        return await options.user;
+    }
+    return getUserByUsernameWithClient(client, username);
+}
+
+async function getQuizWordsForUserWithClient(client, username, level, options = {}) {
+    const user = await resolveOptionalPreloadedUser(client, username, options);
     if (!user) return [];
     const effectiveLevel = normalizeOptionalLearningLevel(level);
     const rows = await fetchAllRows(
@@ -393,13 +450,13 @@ async function getAssessmentsForUserWithClient(client, username) {
     return decorateAssessmentRows(rows, user);
 }
 
-async function getQuizAssessmentsForUserWithClient(client, username) {
-    const user = await getUserByUsernameWithClient(client, username);
+async function getQuizAssessmentsForUserWithClient(client, username, options = {}) {
+    const user = await resolveOptionalPreloadedUser(client, username, options);
     if (!user) return [];
     const rows = await fetchAllRows(
         () => client
             .from('assessments')
-            .select('*')
+            .select(QUIZ_ASSESSMENT_SELECT_COLUMNS)
             .eq('user_id', user.id)
             .order('assessed_at', { ascending: true })
             .order('id', { ascending: true }),
@@ -408,13 +465,13 @@ async function getQuizAssessmentsForUserWithClient(client, username) {
     return decorateAssessmentRows(rows, user);
 }
 
-async function getFormalDisplayEventsForUserWithClient(client, username) {
-    const user = await getUserByUsernameWithClient(client, username);
+async function getFormalDisplayEventsForUserWithClient(client, username, options = {}) {
+    const user = await resolveOptionalPreloadedUser(client, username, options);
     if (!user) return [];
     const rows = await fetchAllRows(
         () => client
             .from('quiz_display_events')
-            .select('*')
+            .select('id, user_id, meaning_id, stem, displayed_at, history_expires_at, counts_for_cooldown')
             .eq('user_id', user.id)
             .order('displayed_at', { ascending: true })
             .order('id', { ascending: true }),
@@ -941,15 +998,16 @@ async function getQuestionCacheStatusWithClient(client, username) {
         fetchAllRows(
             () => client
                 .from('question_cache')
-                .select('id, feishu_record_id, user_id, word_id, source_word_record_id, level, round_type, quality_status, ai_audit_status, source_version, cache_state, variant_slot, question_fingerprint, available_from, question_type, question_text, context_zh, options, answer, option_meanings, teaching_analysis, correct_meaning, used_count, generated_at')
+                .select(QUESTION_CACHE_SELECT_COLUMNS)
                 .eq('user_id', user.id)
+                .neq('cache_state', 'retired')
                 .order('generated_at', { ascending: true })
                 .order('id', { ascending: true }),
             'getQuestionCacheStatus'
         ),
-        getQuizWordsForUserWithClient(client, username),
-        getQuizAssessmentsForUserWithClient(client, username),
-        getFormalDisplayEventsForUserWithClient(client, username),
+        getQuizWordsForUserWithClient(client, username, undefined, { user }),
+        getQuizAssessmentsForUserWithClient(client, username, { user }),
+        getFormalDisplayEventsForUserWithClient(client, username, { user }),
     ]);
     const wordsById = new Map(wordRows.map(row => [String(row.id || ''), row]));
     const statusRows = rows.map(row => toQuestionCacheStatusRecord(row, {
@@ -1211,21 +1269,22 @@ async function getQuestionCacheDiagnosticsWithClient(client, username) {
     return { configured: true, results, generation };
 }
 
-async function getQuestionCache(username, level, roundType) {
-    return getQuestionCacheWithClient(supabase, username, level, roundType);
+async function getQuestionCache(username, level, roundType, options) {
+    return getQuestionCacheWithClient(supabase, username, level, roundType, options);
 }
 
-async function getQuestionCacheWithClient(client, username, level, roundType) {
-    const user = await getUserByUsernameWithClient(client, username);
+async function getQuestionCacheWithClient(client, username, level, roundType, options = {}) {
+    const user = await resolveOptionalPreloadedUser(client, username, options);
     if (!user) return [];
     const effectiveLevel = normalizeOptionalLearningLevel(level);
     const rows = await fetchAllRows(
         () => {
             let query = client
                 .from('question_cache')
-                .select('*')
+                .select(QUESTION_CACHE_SELECT_COLUMNS)
                 .eq('user_id', user.id)
                 .eq('quality_status', 'ready')
+                .neq('cache_state', 'retired')
                 .order('used_count', { ascending: true })
                 .order('generated_at', { ascending: true })
                 .order('id', { ascending: true });
@@ -1236,18 +1295,27 @@ async function getQuestionCacheWithClient(client, username, level, roundType) {
         'getQuestionCache'
     );
     const fingerprintedRows = rows.filter(row => String(row.question_fingerprint || '').trim());
-    const wordsById = await getWordsByIdWithClient(client, fingerprintedRows.map((row) => row.word_id));
-    return fingerprintedRows.filter(row => !wordsById.get(row.word_id)?.deleted_at).map((row) => {
-        const word = wordsById.get(row.word_id);
-        return {
-            ...row,
-            username: user.username,
-            username_key: user.username_key,
-            word: word?.word || '',
-            word_feishu_record_id: word?.feishu_record_id || '',
-            source_word_record_id: row.source_word_record_id || word?.feishu_record_id || row.word_id,
-        };
-    });
+    const preloadedWords = options && Object.prototype.hasOwnProperty.call(options, 'words')
+        ? await options.words
+        : null;
+    const wordsById = Array.isArray(preloadedWords)
+        ? new Map(preloadedWords.filter(word => word && !word.deleted_at).map(word => [word.id, word]))
+        : await getWordsByIdWithClient(client, fingerprintedRows.map((row) => row.word_id));
+    return fingerprintedRows
+        .filter(row => Array.isArray(preloadedWords)
+            ? wordsById.has(row.word_id)
+            : !wordsById.get(row.word_id)?.deleted_at)
+        .map((row) => {
+            const word = wordsById.get(row.word_id);
+            return {
+                ...row,
+                username: user.username,
+                username_key: user.username_key,
+                word: word?.word || '',
+                word_feishu_record_id: word?.feishu_record_id || '',
+                source_word_record_id: row.source_word_record_id || word?.feishu_record_id || row.word_id,
+            };
+        });
 }
 
 function hasChineseText(value) {
@@ -3746,11 +3814,11 @@ function summarizeSupabaseWordProgress(words, assessments) {
 }
 
 async function getStatsWordsWithClient(client, user) {
-    return getQuizWordsForUserWithClient(client, user.username);
+    return getQuizWordsForUserWithClient(client, user.username, undefined, { user });
 }
 
 async function getStatsAssessmentsWithClient(client, user) {
-    return getQuizAssessmentsForUserWithClient(client, user.username);
+    return getQuizAssessmentsForUserWithClient(client, user.username, { user });
 }
 
 async function getStatsWithClient(client, username) {
@@ -3836,7 +3904,7 @@ function createSupabaseDataAdapter(client = supabase, { generateDistractors = nu
         updateUserLearningSettings: (username, requestedLevel, options) =>
             updateUserLearningSettingsWithClient(client, username, requestedLevel, options),
         getWordsForUser: (username, level) => getWordsForUserWithClient(client, username, level),
-        getQuizWordsForUser: (username, level) => getQuizWordsForUserWithClient(client, username, level),
+        getQuizWordsForUser: (username, level, options) => getQuizWordsForUserWithClient(client, username, level, options),
         ensureQuizQuestionSupply: (username, ids, { urgent = true } = {}) => urgent
             ? requestChallengeQuestionSupplyWithClient(client, username, ids)
             : requestQuestionCacheRebuildForUserWithClient(client, username, ids),
@@ -3844,13 +3912,13 @@ function createSupabaseDataAdapter(client = supabase, { generateDistractors = nu
         getWordByRecordId: (recordId, username) => getWordByRecordIdWithClient(client, recordId, username),
         listUserWords: (username, options) => listUserWordsWithClient(client, username, options),
         getAssessmentsForUser: username => getAssessmentsForUserWithClient(client, username),
-        getQuizAssessmentsForUser: username => getQuizAssessmentsForUserWithClient(client, username),
-        getFormalDisplayEventsForUser: username => getFormalDisplayEventsForUserWithClient(client, username),
+        getQuizAssessmentsForUser: (username, options) => getQuizAssessmentsForUserWithClient(client, username, options),
+        getFormalDisplayEventsForUser: (username, options) => getFormalDisplayEventsForUserWithClient(client, username, options),
         getQuizHistory: (username, mode) => getQuizHistoryWithClient(client, username, mode),
         getAssessmentsForTest: (username, testId) => getAssessmentsForTestWithClient(client, username, testId),
         getMasteryAssessmentsForWords: (username, sourceWordRecordIds) =>
             getMasteryAssessmentsForWordsWithClient(client, username, sourceWordRecordIds),
-        getQuestionCache: (username, level, roundType) => getQuestionCacheWithClient(client, username, level, roundType),
+        getQuestionCache: (username, level, roundType, options) => getQuestionCacheWithClient(client, username, level, roundType, options),
         translateWords: (words, options) => translator(words, options),
         submitAssessment: input => submitAssessmentWithClient(client, input),
         submitAssessments: inputs => submitAssessmentsWithClient(client, inputs),

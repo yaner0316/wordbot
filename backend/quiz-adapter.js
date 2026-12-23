@@ -435,11 +435,19 @@ function pendingNextDayRetests(candidates, assessmentRecords, displayEvents, now
 }
 
 async function getChallengeCandidatesWithDataSource({ username, dataSource, now = Date.now(), mode = 'real' }) {
+    const userPromise = dataSource.getUserByUsername
+        ? Promise.resolve(dataSource.getUserByUsername(username))
+        : Promise.resolve(null);
+    const sharedUserOption = { user: userPromise };
     const [user, words, assessments, displays] = await Promise.all([
-        dataSource.getUserByUsername(username),
-        (dataSource.getQuizWordsForUser || dataSource.getWordsForUser)(username),
-        (dataSource.getQuizAssessmentsForUser || dataSource.getAssessmentsForUser)(username),
-        dataSource.getFormalDisplayEventsForUser?.(username) || [],
+        userPromise,
+        dataSource.getQuizWordsForUser
+            ? dataSource.getQuizWordsForUser(username, undefined, sharedUserOption)
+            : dataSource.getWordsForUser(username),
+        dataSource.getQuizAssessmentsForUser
+            ? dataSource.getQuizAssessmentsForUser(username, sharedUserOption)
+            : dataSource.getAssessmentsForUser(username),
+        dataSource.getFormalDisplayEventsForUser?.(username, sharedUserOption) || [],
     ]);
     const canonicalUsername = user?.username || username;
     const sourceIds = buildWordSourceIdMap(words);
@@ -459,7 +467,7 @@ async function getChallengeCandidatesWithDataSource({ username, dataSource, now 
             buildRecentQuestionTextsByWord(assessmentRecords, { userId: canonicalUsername, now }),
             buildActiveDisplayStemsByMeaning(displayEvents, { userId: canonicalUsername, now })
         );
-        const cacheRows = (await dataSource.getQuestionCache(canonicalUsername, level, 'primary'))
+        const cacheRows = (await dataSource.getQuestionCache(canonicalUsername, level, 'primary', { user, words }))
             .map(row => toFeishuCacheRow(row, { username: canonicalUsername }));
         const eligibleIds = candidateRecords.filter(item => item.eligible).map(item => item.recordId);
         const issuable = selectCachedQuestionsForWordQueue({
@@ -528,13 +536,22 @@ async function generateQuizWithDataSource({
         ? await dataSource.getUserByUsername(username)
         : null;
     const canonicalUsername = user?.username || username;
+    const sharedUserOption = user ? { user } : undefined;
+    const wordsPromise = dataSource.getQuizWordsForUser
+        ? dataSource.getQuizWordsForUser(username, undefined, sharedUserOption)
+        : dataSource.getWordsForUser(username);
 
     const [wordRows, assessmentRows, cacheRows, displayRows] = await Promise.all([
-        (dataSource.getQuizWordsForUser || dataSource.getWordsForUser)(username),
-        (dataSource.getQuizAssessmentsForUser || dataSource.getAssessmentsForUser)(username),
-        dataSource.getQuestionCache(username, effectiveLevel, roundType),
+        wordsPromise,
+        dataSource.getQuizAssessmentsForUser
+            ? dataSource.getQuizAssessmentsForUser(username, sharedUserOption)
+            : dataSource.getAssessmentsForUser(username),
+        dataSource.getQuestionCache(username, effectiveLevel, roundType, {
+            ...(sharedUserOption || {}),
+            words: wordsPromise,
+        }),
         typeof dataSource.getFormalDisplayEventsForUser === 'function'
-            ? dataSource.getFormalDisplayEventsForUser(username)
+            ? dataSource.getFormalDisplayEventsForUser(username, sharedUserOption)
             : Promise.resolve([]),
     ]);
 
