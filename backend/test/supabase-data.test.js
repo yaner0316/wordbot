@@ -1731,6 +1731,82 @@ test('updateUserLearningSettings repairs mistaken elementary level when high wor
     assert.equal(client.db.question_cache[0].id, 'cache-1');
     assert.equal(client.db.question_cache[0].cache_state, 'retired');
 });
+test('updateUserLearningSettings blocks normal user level change inside 7-day cooldown and preserves active cache', async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const MIDDLE = String.fromCharCode(0x4e2d, 0x5b66);
+    const HIGH = String.fromCharCode(0x9ad8, 0x4e2d);
+    const lastChangedMs = Date.now() - 3 * DAY;
+    const client = createFakeSupabase({
+        users: [{
+            id: 'user-1',
+            username: 'qiuqiu',
+            username_key: 'qiuqiu',
+            learning_level: MIDDLE,
+            level_changed_at: new Date(lastChangedMs).toISOString(),
+        }],
+        words: [],
+        assessments: [],
+        question_cache: [{
+            id: 'cache-1',
+            user_id: 'user-1',
+            word_id: 'word-1',
+            level: MIDDLE,
+            cache_state: 'active',
+            quality_status: 'ready',
+        }],
+    });
+    const adapter = createSupabaseDataAdapter(client, {
+        translateWords: async words => Object.fromEntries(words.map(word => [word, '中文释义'])),
+    });
+
+    const result = await adapter.updateUserLearningSettings('qiuqiu', HIGH);
+
+    assert.equal(result.success, false);
+    assert.equal(result.error, 'cooldown');
+    assert.equal(result.settings.canChangeLevel, false);
+    assert.equal(result.settings.nextLevelChangeAt, lastChangedMs + 7 * DAY);
+    assert.equal(client.db.users[0].learning_level, MIDDLE);
+    assert.equal(client.db.question_cache[0].cache_state, 'active');
+});
+test('updateUserLearningSettings allows normal user level change after 7 days (before 30 days) and schedules next change 7 days out', async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const MIDDLE = String.fromCharCode(0x4e2d, 0x5b66);
+    const HIGH = String.fromCharCode(0x9ad8, 0x4e2d);
+    const lastChangedMs = Date.now() - 8 * DAY;
+    const client = createFakeSupabase({
+        users: [{
+            id: 'user-1',
+            username: 'qiuqiu',
+            username_key: 'qiuqiu',
+            learning_level: MIDDLE,
+            level_changed_at: new Date(lastChangedMs).toISOString(),
+        }],
+        words: [],
+        assessments: [],
+        question_cache: [{
+            id: 'cache-1',
+            user_id: 'user-1',
+            word_id: 'word-1',
+            level: MIDDLE,
+            cache_state: 'active',
+            quality_status: 'ready',
+        }],
+    });
+    const adapter = createSupabaseDataAdapter(client, {
+        translateWords: async words => Object.fromEntries(words.map(word => [word, '中文释义'])),
+    });
+
+    const beforeMs = Date.now();
+    const result = await adapter.updateUserLearningSettings('qiuqiu', HIGH);
+    const afterMs = Date.now();
+
+    assert.equal(result.success, true);
+    assert.equal(result.settings.learningLevel, HIGH);
+    assert.ok(result.settings.nextLevelChangeAt >= beforeMs + 7 * DAY);
+    assert.ok(result.settings.nextLevelChangeAt <= afterMs + 7 * DAY);
+    assert.equal(client.db.users[0].learning_level, HIGH);
+    assert.equal(client.db.question_cache[0].cache_state, 'retired');
+});
 test('quiz session persistence saves and restores unexpired Supabase sessions', async () => {
     const client = seededClient();
     const adapter = createSupabaseDataAdapter(client, {

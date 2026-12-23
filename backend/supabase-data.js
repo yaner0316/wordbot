@@ -70,7 +70,7 @@ const { getQuizSubmissionMasteryWithClient, ensureQuizSubmissionMasteryWithClien
     saveQuizSubmissionMasteryResultWithClient } = require('./submission-mastery-feedback');
 const VALID_MASTERY_STATUS = new Set(['pending', 'recognized', 'consolidating', 'mastered']);
 const VALID_LEARNING_LEVELS = new Set(LEVELS);
-const LEVEL_CHANGE_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
+const { LEVEL_CHANGE_COOLDOWN_MS } = require('./user-learning-settings');
 const QUIZ_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
 function canonicalUsernameKey(value) {

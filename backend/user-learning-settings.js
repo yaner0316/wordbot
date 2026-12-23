@@ -3,7 +3,7 @@ const {
     LEVELS,
     normalizeLevel,
 } = require('./learning-level');
-const LEVEL_CHANGE_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
+const LEVEL_CHANGE_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
 
 function normalizeLearningLevel(level) {
     return normalizeLevel(level);

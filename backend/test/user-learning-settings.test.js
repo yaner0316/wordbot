@@ -21,29 +21,47 @@ test('defaults learning settings to middle school level', () => {
     assert.equal(settings.questionCacheStatus, 'not_started');
 });
 
-test('allows a level change when the last change was at least 30 days ago', () => {
+test('allows a level change when the last change was at least 7 days ago', () => {
     const result = validateLearningLevelChange({
         currentLevel: '中学',
         requestedLevel: '高中',
-        lastChangedAt: NOW - 31 * DAY,
+        lastChangedAt: NOW - 7 * DAY,
         now: NOW,
     });
 
     assert.equal(result.ok, true);
-    assert.equal(result.nextLevelChangeAt, NOW + 30 * DAY);
+    assert.equal(result.nextLevelChangeAt, NOW + 7 * DAY);
 });
 
-test('rejects a level change inside the 30 day cooldown', () => {
+test('rejects a level change inside the 7 day cooldown', () => {
     const result = validateLearningLevelChange({
         currentLevel: '中学',
         requestedLevel: '高中',
-        lastChangedAt: NOW - 10 * DAY,
+        lastChangedAt: NOW - 3 * DAY,
         now: NOW,
     });
 
     assert.equal(result.ok, false);
     assert.equal(result.reason, 'cooldown');
-    assert.equal(result.nextLevelChangeAt, NOW + 20 * DAY);
+    assert.equal(result.nextLevelChangeAt, NOW + 4 * DAY);
+});
+
+test('buildLearningSettings reflects 7 day cooldown state accurately', () => {
+    const locked = buildLearningSettings({
+        userId: 'qiuqiu',
+        record: { fields: { Learning_Level: '高中', Level_Changed_At: NOW - 3 * DAY } },
+        now: NOW,
+    });
+    assert.equal(locked.canChangeLevel, false);
+    assert.equal(locked.nextLevelChangeAt, NOW + 4 * DAY);
+
+    const unlocked = buildLearningSettings({
+        userId: 'qiuqiu',
+        record: { fields: { Learning_Level: '高中', Level_Changed_At: NOW - 7 * DAY } },
+        now: NOW,
+    });
+    assert.equal(unlocked.canChangeLevel, true);
+    assert.equal(unlocked.nextLevelChangeAt, NOW);
 });
 
 test('normalizes known learning levels and rejects unknown values', () => {
@@ -63,7 +81,7 @@ test('learning settings overlay returns saved settings during the consistency wi
         userId: 'temp-user',
         learningLevel: '小学',
         levelChangedAt: NOW,
-        nextLevelChangeAt: NOW + 30 * DAY,
+        nextLevelChangeAt: NOW + 7 * DAY,
         canChangeLevel: false,
         questionCacheStatus: 'building',
     };
