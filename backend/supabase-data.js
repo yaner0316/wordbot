@@ -1065,7 +1065,9 @@ async function isMigratedUnassignedVocabularyLevelRepair(client, user, currentLe
     const targetLevelDominatesCurrent = levelCounts.target >= 10 && levelCounts.target > levelCounts.current;
     return rows.length > 0 && (allRowsUnassignedOrTarget || targetLevelDominatesCurrent);
 }
-async function updateUserLearningSettingsWithClient(client, username, requestedLevel) {
+async function updateUserLearningSettingsWithClient(client, username, requestedLevel, options = {}) {
+    const bypassCooldown = Boolean(options?.bypassCooldown);
+    const clearCooldown = Boolean(options?.clearCooldown);
     const user = await requireUserByUsername(client, username);
     const now = Date.now();
     const hasStoredLearningLevel = Boolean(user.learning_level);
@@ -1073,7 +1075,7 @@ async function updateUserLearningSettingsWithClient(client, username, requestedL
     const nextLevel = normalizeLearningLevel(requestedLevel);
     const levelChangedAt = user.level_changed_at ? toMillis(user.level_changed_at) : 0;
     const nextAllowedAt = levelChangedAt ? levelChangedAt + LEVEL_CHANGE_COOLDOWN_MS : now;
-    if (hasStoredLearningLevel && nextLevel !== currentLevel && levelChangedAt && now < nextAllowedAt) {
+    if (!bypassCooldown && hasStoredLearningLevel && nextLevel !== currentLevel && levelChangedAt && now < nextAllowedAt) {
         const isMigrationRepair = await isMigratedUnassignedVocabularyLevelRepair(client, user, currentLevel, nextLevel);
         if (!isMigrationRepair) {
             return {
@@ -1090,7 +1092,9 @@ async function updateUserLearningSettingsWithClient(client, username, requestedL
     const changed = !hasStoredLearningLevel || nextLevel !== currentLevel;
     const payload = {
         learning_level: nextLevel,
-        ...(changed ? { level_changed_at: new Date(now).toISOString() } : {}),
+        ...(clearCooldown
+            ? { level_changed_at: null }
+            : (changed ? { level_changed_at: new Date(now).toISOString() } : {})),
     };
     const { data, error } = await client
         .from('users')
@@ -1101,9 +1105,30 @@ async function updateUserLearningSettingsWithClient(client, username, requestedL
     ensureNoError(error, 'updateUserLearningSettings');
     if (changed) {
         // Historical challenges retain foreign-key references to these rows.
-        const { error: retirementError } = await client.from('question_cache')
-            .update({ cache_state: 'retired' }).eq('user_id', user.id);
-        ensureNoError(retirementError, 'updateUserLearningSettings.retireCache');
+        if (bypassCooldown) {
+            const otherLevels = LEVELS.filter(level => level !== nextLevel);
+            if (otherLevels.length > 0) {
+                const { error: retirementError } = await client.from('question_cache')
+                    .update({ cache_state: 'retired' })
+                    .eq('user_id', user.id)
+                    .in('level', otherLevels);
+                ensureNoError(retirementError, 'updateUserLearningSettings.retireCache');
+            }
+            const { error: resetJobError } = await client.from('question_generation_jobs')
+                .update({
+                    status: 'pending',
+                    attempt_count: 0,
+                    next_attempt_at: new Date(now).toISOString(),
+                    generation_checkpoint: {},
+                })
+                .eq('user_id', user.id)
+                .eq('status', 'retry_wait');
+            ensureNoError(resetJobError, 'updateUserLearningSettings.resetRetryJobs');
+        } else {
+            const { error: retirementError } = await client.from('question_cache')
+                .update({ cache_state: 'retired' }).eq('user_id', user.id);
+            ensureNoError(retirementError, 'updateUserLearningSettings.retireCache');
+        }
     }
     return {
         success: true,
@@ -3808,8 +3833,8 @@ function createSupabaseDataAdapter(client = supabase, { generateDistractors = nu
         getStats: username => getStatsWithClient(client, username),
         getAllStats: () => getAllStatsWithClient(client),
         getUserLearningSettings: username => getUserLearningSettingsWithClient(client, username),
-        updateUserLearningSettings: (username, requestedLevel) =>
-            updateUserLearningSettingsWithClient(client, username, requestedLevel),
+        updateUserLearningSettings: (username, requestedLevel, options) =>
+            updateUserLearningSettingsWithClient(client, username, requestedLevel, options),
         getWordsForUser: (username, level) => getWordsForUserWithClient(client, username, level),
         getQuizWordsForUser: (username, level) => getQuizWordsForUserWithClient(client, username, level),
         ensureQuizQuestionSupply: (username, ids, { urgent = true } = {}) => urgent

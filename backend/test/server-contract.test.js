@@ -921,6 +921,66 @@ test('saving unchanged learning level starts rebuild when selected level cache i
         }
     });
 });
+test('admin userSettings override endpoint requires WORDBOT_ADMIN_TOKEN and passes bypassCooldown and clearCooldown', async () => {
+    const previousAdminToken = process.env.WORDBOT_ADMIN_TOKEN;
+    process.env.WORDBOT_ADMIN_TOKEN = 'operator-override-secret';
+    const highLevel = String.fromCharCode(0x9ad8, 0x4e2d);
+    const updateCalls = [];
+    const rebuildCalls = [];
+    const app = loadServerWithFeishu(createFakeFeishu({
+        updateUserLearningSettings: async (userId, learningLevel, options) => {
+            updateCalls.push({ userId, learningLevel, options });
+            return {
+                success: true,
+                settings: {
+                    userId,
+                    learningLevel,
+                    levelChangedAt: null,
+                    canChangeLevel: true,
+                    questionCacheStatus: 'building',
+                },
+            };
+        },
+        rebuildQuestionCacheForUser: async userId => {
+            rebuildCalls.push(userId);
+            return { accepted: true };
+        },
+    }));
+
+    try {
+        await withServer(app, async baseUrl => {
+            const unauthRes = await fetch(baseUrl + '/api/admin/userSettings/override', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ userId: 'yusi', learningLevel: highLevel, clearCooldown: true }),
+            });
+            assert.equal(unauthRes.status, 401);
+            assert.equal(updateCalls.length, 0);
+
+            const authRes = await fetch(baseUrl + '/api/admin/userSettings/override', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-wordbot-admin-token': 'operator-override-secret',
+                },
+                body: JSON.stringify({ userId: 'yusi', learningLevel: highLevel, clearCooldown: true }),
+            });
+            const body = await authRes.json();
+            assert.equal(authRes.status, 200);
+            assert.equal(body.success, true);
+            assert.equal(body.settings.canChangeLevel, true);
+            assert.deepEqual(updateCalls, [{
+                userId: 'yusi',
+                learningLevel: highLevel,
+                options: { bypassCooldown: true, clearCooldown: true },
+            }]);
+            assert.deepEqual(rebuildCalls, ['yusi']);
+        });
+    } finally {
+        if (previousAdminToken === undefined) delete process.env.WORDBOT_ADMIN_TOKEN;
+        else process.env.WORDBOT_ADMIN_TOKEN = previousAdminToken;
+    }
+});
 test('question cache rebuild endpoint starts background job without waiting for completion', async () => {
     let calledWith = null;
     let resolveRebuild;

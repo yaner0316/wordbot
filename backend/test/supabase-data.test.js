@@ -1807,6 +1807,70 @@ test('updateUserLearningSettings allows normal user level change after 7 days (b
     assert.equal(client.db.users[0].learning_level, HIGH);
     assert.equal(client.db.question_cache[0].cache_state, 'retired');
 });
+test('updateUserLearningSettings admin override bypasses cooldown, clears level_changed_at, preserves target-level active cache, and resets retry_wait jobs', async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const HIGH = String.fromCharCode(0x9ad8, 0x4e2d);
+    const lastChangedMs = Date.now() - 2 * DAY;
+    const client = createFakeSupabase({
+        users: [{
+            id: 'user-yusi',
+            username: 'yusi',
+            username_key: 'yusi',
+            learning_level: 'CET4_6_TOEFL',
+            level_changed_at: new Date(lastChangedMs).toISOString(),
+        }],
+        words: [],
+        assessments: [],
+        question_cache: [
+            {
+                id: 'cache-cet',
+                user_id: 'user-yusi',
+                word_id: 'word-1',
+                level: 'CET4_6_TOEFL',
+                cache_state: 'active',
+                quality_status: 'ready',
+            },
+            {
+                id: 'cache-high',
+                user_id: 'user-yusi',
+                word_id: 'word-2',
+                level: HIGH,
+                cache_state: 'active',
+                quality_status: 'ready',
+            },
+        ],
+        question_generation_jobs: [
+            {
+                id: 'job-retry',
+                user_id: 'user-yusi',
+                word_id: 'word-1',
+                status: 'retry_wait',
+                attempt_count: 5,
+                next_attempt_at: new Date(Date.now() + DAY).toISOString(),
+                generation_checkpoint: { level: 'CET4_6_TOEFL' },
+            },
+        ],
+    });
+    const adapter = createSupabaseDataAdapter(client, {
+        translateWords: async words => Object.fromEntries(words.map(word => [word, '中文释义'])),
+    });
+
+    const result = await adapter.updateUserLearningSettings('yusi', HIGH, {
+        bypassCooldown: true,
+        clearCooldown: true,
+    });
+
+    assert.equal(result.success, true);
+    assert.equal(result.settings.learningLevel, HIGH);
+    assert.equal(result.settings.levelChangedAt, null);
+    assert.equal(result.settings.canChangeLevel, true);
+    assert.equal(client.db.users[0].learning_level, HIGH);
+    assert.equal(client.db.users[0].level_changed_at, null);
+    assert.equal(client.db.question_cache.find(r => r.id === 'cache-cet').cache_state, 'retired');
+    assert.equal(client.db.question_cache.find(r => r.id === 'cache-high').cache_state, 'active');
+    assert.equal(client.db.question_generation_jobs[0].status, 'pending');
+    assert.equal(client.db.question_generation_jobs[0].attempt_count, 0);
+});
 test('quiz session persistence saves and restores unexpired Supabase sessions', async () => {
     const client = seededClient();
     const adapter = createSupabaseDataAdapter(client, {

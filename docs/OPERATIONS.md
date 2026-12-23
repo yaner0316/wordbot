@@ -8,6 +8,10 @@ Execution evidence and remaining work: [implementation plan](plans/2026-11-14-qu
 
 # WordBot Operations
 
+## Learning-level 7-day cooldown and operator override (2026-12-23)
+
+Parent learning-level changes enforce a 7-day (`168`-hour) cooldown calculated dynamically from `users.level_changed_at` (no schema migration required). For an explicitly authorized operator reset inside an active cooldown window, `POST /api/admin/userSettings/override` (protected strictly by `x-wordbot-admin-token`, rejecting child/parent sessions) accepts `{ userId, learningLevel, clearCooldown: true }`, sets `learning_level`, optionally clears `level_changed_at` to `null`, retires non-target-level cache rows while preserving target-level active supply, resets `retry_wait` generation jobs for that user back to `pending`, and queues background replenishment. Verify post-release via `GET /api/admin/userSettings?userId=<user>` and `GET /api/admin/questionCache/status?userId=<user>`.
+
 ## Login rate-limit recovery (2026-11-17)
 
 Successful non-registration authentication refunds only that request's IP attempt. Failed and in-flight attempts retain the shared 20-attempt / 15-minute IP budget, and five credential failures still block the same route/account for 15 minutes. Registration keeps its original limits. A successful request cannot clear another request's IP history. Rate-limit responses keep HTTP 429 and Retry-After and show a Chinese wait duration.

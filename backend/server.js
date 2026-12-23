@@ -663,6 +663,24 @@ app.put('/api/admin/userSettings', async (req, res) => {
     }
 });
 
+app.post('/api/admin/userSettings/override', requireAdminToken, async (req, res) => {
+    try {
+        const { userId, learningLevel, clearCooldown = true } = req.body || {};
+        if (!userId || !learningLevel) return res.status(400).json({ error: '缺少参数' });
+        const result = await updateUserLearningSettings(userId, learningLevel, {
+            bypassCooldown: true,
+            clearCooldown: Boolean(clearCooldown),
+        });
+        if (result.success) {
+            const canonicalUserId = result.settings?.userId || userId;
+            await queueQuestionCacheRebuild(canonicalUserId);
+        }
+        res.json(result);
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
 app.get('/api/game/state/:user', requireUserSession, async (req, res) => {
     try {
         if (typeof getGameState !== 'function') return res.status(503).json({ error: 'Game state storage is unavailable.' });
