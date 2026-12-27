@@ -73,24 +73,40 @@ function hashPassword(password, salt) {
     ).toString('hex');
 }
 
+function hashPasswordAsync(password, salt) {
+    return new Promise((resolve, reject) => {
+        crypto.pbkdf2(
+            String(password),
+            String(salt),
+            HASH_ITERATIONS,
+            HASH_KEY_LENGTH,
+            HASH_DIGEST,
+            (error, derivedKey) => {
+                if (error) reject(error);
+                else resolve(derivedKey.toString('hex'));
+            }
+        );
+    });
+}
+
 function safeCompareHex(actualHex, expectedHex) {
     if (!/^[0-9a-f]+$/i.test(expectedHex) || actualHex.length !== expectedHex.length) return false;
     return crypto.timingSafeEqual(Buffer.from(actualHex, 'hex'), Buffer.from(expectedHex, 'hex'));
 }
 
-function verifyPassword(fields, password, prefix) {
+async function verifyPassword(fields, password, prefix) {
     const hash = extractText(fields?.[prefix + '_hash']);
     const salt = extractText(fields?.[prefix + '_salt']);
     if (!hash || !salt) return false;
-    const actual = hashPassword(password, salt);
+    const actual = await hashPasswordAsync(password, salt);
     return safeCompareHex(actual, hash);
 }
 
-function createPasswordFields(password, randomBytes, prefix, timestampField) {
+async function createPasswordFields(password, randomBytes, prefix, timestampField) {
     const salt = randomBytes(16).toString('hex');
     return {
         [prefix + '_salt']: salt,
-        [prefix + '_hash']: hashPassword(password, salt),
+        [prefix + '_hash']: await hashPasswordAsync(password, salt),
         [timestampField]: Date.now(),
     };
 }
@@ -147,7 +163,7 @@ function createAuthService({
         if (existing?.fields?.auth_password_hash) throw new Error('user already registered');
         const fields = {
             user,
-            ...createPasswordFields(rawPassword, randomBytes, 'auth_password', 'auth_created_at'),
+            ...(await createPasswordFields(rawPassword, randomBytes, 'auth_password', 'auth_created_at')),
         };
         await writeAccountFields(existing, fields);
         return { user: existing ? accountUser(existing) || user : user };
@@ -160,7 +176,7 @@ function createAuthService({
         if (!account.fields?.auth_password_hash || !account.fields?.auth_password_salt) {
             throw new Error('user has no password yet; register first');
         }
-        if (!verifyPassword(account.fields, rawPassword, 'auth_password')) throw new Error(GENERIC_LOGIN_ERROR);
+        if (!(await verifyPassword(account.fields, rawPassword, 'auth_password'))) throw new Error(GENERIC_LOGIN_ERROR);
         return { user: accountUser(account) };
     }
 
@@ -173,7 +189,7 @@ function createAuthService({
         if (usernameKey(accountParentUsername(account)) !== usernameKey(input.parentUsername)) {
             throw new Error(GENERIC_PARENT_LOGIN_ERROR);
         }
-        if (!verifyPassword(account.fields, input.password, 'parent_password')) {
+        if (!(await verifyPassword(account.fields, input.password, 'parent_password'))) {
             throw new Error(GENERIC_PARENT_LOGIN_ERROR);
         }
         return { ok: true, user: accountUser(account), parentUsername: accountParentUsername(account) };
@@ -203,7 +219,7 @@ function createAuthService({
         const parent = validateParentIdentity(parentUsername, parentPassword);
         const account = await lookupAccountByUsername(student);
         if (!account) throw new Error(GENERIC_LOGIN_ERROR);
-        if (!verifyPassword(account.fields, rawChildPassword, 'auth_password')) throw new Error(GENERIC_LOGIN_ERROR);
+        if (!(await verifyPassword(account.fields, rawChildPassword, 'auth_password'))) throw new Error(GENERIC_LOGIN_ERROR);
         if (account.fields?.parent_password_hash) {
             try {
                 await verifyParentLogin({
@@ -217,7 +233,7 @@ function createAuthService({
         }
         const fields = {
             parent_username: parent.parentUsername,
-            ...createPasswordFields(parent.password, randomBytes, 'parent_password', 'parent_created_at'),
+            ...(await createPasswordFields(parent.password, randomBytes, 'parent_password', 'parent_created_at')),
         };
         await writeAccountFields(account, fields);
         return { ok: true, user: accountUser(account), parentUsername: parent.parentUsername };
@@ -236,7 +252,7 @@ function createAuthService({
         await verifyParentLogin({ user: student, parentUsername, password: parentPassword });
         const account = await lookupAccountByUsername(student);
         if (!account) throw new Error(GENERIC_PARENT_LOGIN_ERROR);
-        await writeAccountFields(account, createPasswordFields(newPassword, randomBytes, 'auth_password', 'auth_created_at'));
+        await writeAccountFields(account, await createPasswordFields(newPassword, randomBytes, 'auth_password', 'auth_created_at'));
         return { ok: true, user: accountUser(account) };
     }
 
@@ -248,7 +264,7 @@ function createAuthService({
         if (!account) throw new Error('user not found');
         const fields = {
             parent_username: parent.parentUsername,
-            ...createPasswordFields(parent.password, randomBytes, 'parent_password', 'parent_created_at'),
+            ...(await createPasswordFields(parent.password, randomBytes, 'parent_password', 'parent_created_at')),
         };
         await writeAccountFields(account, fields);
         return { ok: true, user: accountUser(account), parentUsername: parent.parentUsername };

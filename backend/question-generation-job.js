@@ -140,22 +140,24 @@ function errorDiagnostics(error) {
 function failQuestionGeneration(job, error, {
     workerId,
     now = new Date(),
-    maxAttempts = 5,
+    maxAttempts = 10,
     baseBackoffMs = 60_000,
     maxBackoffMs = 3_600_000,
 } = {}) {
     requireOwnedInProgressJob(job, workerId);
     const timestamp = toDate(now);
     const attempts = Math.max(0, Number(job.attempt_count) || 0);
+    const attemptLimit = Math.max(1, Number(maxAttempts) || 10);
     const baseMs = Math.max(1, Number(baseBackoffMs) || 60_000);
     const maximumMs = Math.max(baseMs, Number(maxBackoffMs) || 3_600_000);
     const diagnostics = errorDiagnostics(error);
+    const needsManualReview = attempts >= attemptLimit;
     const backoffMs = Math.min(maximumMs, baseMs * (2 ** Math.max(0, attempts - 1)));
 
     return {
         ...job,
-        status: JOB_STATUS.RETRY_WAIT,
-        next_attempt_at: new Date(timestamp.getTime() + backoffMs).toISOString(),
+        status: needsManualReview ? JOB_STATUS.NEEDS_MANUAL_REVIEW : JOB_STATUS.RETRY_WAIT,
+        next_attempt_at: needsManualReview ? null : new Date(timestamp.getTime() + backoffMs).toISOString(),
         lease_owner: null,
         lease_expires_at: null,
         last_error_code: diagnostics.code,

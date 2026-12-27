@@ -134,8 +134,23 @@ test('fail schedules exponential backoff and persists diagnostics', () => {
     assert.deepEqual(failed.rejection_reasons, { duplicate_fingerprint: 3 });
 });
 
-test('fail keeps targets retryable at any attempt count and caps backoff', () => {
-    for (const attemptCount of [20, 200]) {
+test('fail moves jobs to needs_manual_review once attempt count reaches maxAttempts', () => {
+    const retrying = failQuestionGeneration(job({
+        status: JOB_STATUS.GENERATING,
+        attempt_count: 9,
+        lease_owner: 'worker-a',
+    }), new Error('still invalid'), {
+        workerId: 'worker-a',
+        now: new Date(NOW),
+        maxAttempts: 10,
+        baseBackoffMs: 1_000,
+        maxBackoffMs: 60_000,
+    });
+    assert.equal(retrying.status, JOB_STATUS.RETRY_WAIT);
+    assert.equal(retrying.lease_owner, null);
+    assert.equal(retrying.next_attempt_at, '2026-08-03T12:01:00.000Z');
+
+    for (const attemptCount of [10, 20, 200]) {
         const failed = failQuestionGeneration(job({
             status: JOB_STATUS.GENERATING,
             attempt_count: attemptCount,
@@ -143,14 +158,15 @@ test('fail keeps targets retryable at any attempt count and caps backoff', () =>
         }), new Error('still invalid'), {
             workerId: 'worker-a',
             now: new Date(NOW),
-            maxAttempts: 4,
+            maxAttempts: 10,
             baseBackoffMs: 1_000,
             maxBackoffMs: 60_000,
         });
 
-        assert.equal(failed.status, JOB_STATUS.RETRY_WAIT);
+        assert.equal(failed.status, JOB_STATUS.NEEDS_MANUAL_REVIEW);
         assert.equal(failed.lease_owner, null);
-        assert.equal(failed.next_attempt_at, '2026-08-03T12:01:00.000Z');
+        assert.equal(failed.next_attempt_at, null);
+        assert.equal(failed.last_error_detail, 'still invalid');
     }
 });
 

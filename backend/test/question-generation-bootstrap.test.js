@@ -20,7 +20,7 @@ test('worker defaults claim one job with a fifteen-minute lease', () => {
 });
 
 test('worker retries candidate building before returning a durable job to the cooling window', () => {
-    assert.equal(DEFAULT_QUESTION_WORKER_MAX_ATTEMPTS, 20);
+    assert.equal(DEFAULT_QUESTION_WORKER_MAX_ATTEMPTS, 10);
     assert.equal(DEFAULT_QUESTION_GENERATION_ATTEMPTS, 3);
 });
 

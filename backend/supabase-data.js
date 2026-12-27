@@ -1625,7 +1625,7 @@ async function persistTranslatedWordMeaning(client, word, meaning) {
     }
 }
 
-async function buildCacheQuestionRowsForWord({ client, user, word, level, roundType, now = Date.now(), generateDistractors, translateWords, translateContext, generateContext, semanticAudit, renewLease, requireSemanticAudit = false, requireTeachingAnalysis = false, allowPartialCandidates = false, reportRejection = () => {}, requiredCount = 2, approvedVariants = [], generationCheckpoint = null, saveGenerationCheckpoint = async () => {} }) {
+async function buildCacheQuestionRowsForWord({ client, job, user, word, level, roundType, now = Date.now(), generateDistractors, translateWords, translateContext, generateContext, semanticAudit, renewLease, requireSemanticAudit = false, requireTeachingAnalysis = false, allowPartialCandidates = false, reportRejection = () => {}, requiredCount = 2, approvedVariants = [], generationCheckpoint = null, saveGenerationCheckpoint = async () => {} }) {
     if (!isValidGenerationWord(word.word)) return [];
     const wordText = normalizeGenerationWord(word.word).toLowerCase();
     const targetCount = Math.max(1, Math.min(2, Number(requiredCount) || 2));
@@ -1637,6 +1637,17 @@ async function buildCacheQuestionRowsForWord({ client, user, word, level, roundT
         Object.assign(checkpoint,{policyVersion:QUESTION_POLICY,variants:[]});
     }
     if (!Array.isArray(checkpoint.variants)) checkpoint.variants = [];
+    // Anti-deadlock: after repeated failed attempts (5, 10, ...), clear accumulated feedback
+    // on unfinished slots while keeping already approved variants intact so the model can try a fresh angle.
+    const jobAttemptCount = Number(job?.attempt_count || 0);
+    if (jobAttemptCount >= 5 && jobAttemptCount % 5 === 0) {
+        checkpoint.variants = checkpoint.variants.filter(variant => Boolean(variant?.row));
+        delete checkpoint.repairFeedback;
+        delete checkpoint.rejectedContexts;
+        delete checkpoint.rejectedAlternatives;
+        delete checkpoint.hardExcludedDistractors;
+        delete checkpoint.levelFitFeedback;
+    }
     if (semanticAudit?.contentPolicy) checkpoint.variants = checkpoint.variants.map(variant=>retireTranslationCheckpoint(variant,true));
     const contextForms = new Map(checkpoint.variants.filter(v=>v.context && v.targetForm).map(v=>[v.context,v.targetForm]));
     const formFor = context => contextForms.get(context) || wordText;
