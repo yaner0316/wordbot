@@ -30,6 +30,7 @@ const { isContextSentenceTranslationAcceptable } = require('./context-sentence-t
 const { generateSupabaseDistractors } = require('./supabase-distractors');
 const { isDistractorSurface } = require('./generate-distractors');
 const { buildMiniMaxRequestBody, getMiniMaxSettings, assertMiniMaxHttpStatus, isMiniMaxProviderError, assertMiniMaxResponse, miniMaxFallback } = require('./minimax-settings');
+const { normalizeArticleContext } = require('./article-context');
 const { findStemLeakages, hasStemAnswerOrCognateLeak } = require('./stem-leakage');
 const { auditUniqueAnswer, buildAttestedQuestionSourceVersion } = require('./question-semantic-audit');
 const { TEACHING_ANALYSIS_POLICY, getTeachingAnalysisIssues } = require('./teaching-analysis');
@@ -207,7 +208,8 @@ function hasWholeWord(context, word) {
 }
 
 function blankWordInContext(context, word) {
-    return String(context || '').replace(new RegExp(`\\b${escapeRegExp(word)}\\b`, 'i'), '_____');
+    const blanked = String(context || '').replace(new RegExp(`\\b${escapeRegExp(word)}\\b`, 'i'), '_____');
+    return normalizeArticleContext(blanked).text;
 }
 
 function normalizeQuestionStem(value) {
@@ -2467,7 +2469,9 @@ function buildSupabaseReviewRoundResponse(rows, reviewId) {
             recordId: row.source_word_record_id || row.word_id || '',
             type: Number(row.question_type) || 4,
             word: row.word_snapshot || '',
-            context: row.question_text || '',
+            context: Number(row.question_type) === 1
+                ? normalizeArticleContext(row.question_text || '').text
+                : (row.question_text || ''),
             options: Array.isArray(row.options) ? row.options : [],
             answer: Number(row.question_type) === 4 ? undefined : row.correct_answer,
             answerMode: Number(row.question_type) === 4 ? (Array.isArray(row.options) && row.options.length === 4 ? 'sense_choice' : 'cn_meaning') : undefined,
@@ -3461,6 +3465,9 @@ function hydrateFormalChallengeSnapshot(snapshot, row, cacheRow, wordRow) {
         question.options = cachedOptions;
     }
     if (!question.context && cacheRow?.question_text) question.context = cacheRow.question_text;
+    if (Number(question.type) === 1 && question.context) {
+        question.context = normalizeArticleContext(question.context).text;
+    }
     if (!question.answer && cacheRow?.answer) question.answer = cacheRow.answer;
     if (!question.type && cacheRow?.question_type) question.type = Number(cacheRow.question_type);
     const cachedMeanings = validChineseMeanings(cacheRow?.option_meanings);
