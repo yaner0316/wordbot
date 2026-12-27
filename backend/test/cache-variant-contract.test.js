@@ -21,7 +21,7 @@ test('a semantic non-unique context is remembered and never restored from the en
  await buildCacheQuestionRowsForWord({user,word:{...word,context_en:filled},level:LEVEL,requiredCount:1,allowPartialCandidates:true,requireSemanticAudit:true,
  generationCheckpoint:{variants:[{slot:1,context:filled,distractors:['pear','chair','book'],optionWords:['apple','pear','chair','book'],options,answer:'A',optionMeanings:['苹果','梨','椅子','书'],contextTranslation:'这个孩子从结苹果的树上摘了一个苹果。',localValidated:true}]},saveGenerationCheckpoint:async value=>{checkpoint=structuredClone(value);},
  generateContext:async()=>'',generateDistractors:async()=>assert.fail('existing distractors are reusable until semantic review'),translateWords:async()=>assert.fail('existing meanings are reusable'),translateContext:async()=>assert.fail('existing translation is reusable'),semanticAudit:async()=>({approved:false,status:'rejected',validLetters:['A','B'],code:'semantic_non_unique'})});
- assert.ok(checkpoint.variants[0].rejectedContexts.includes(filled.replace('apple','_____')));assert.equal(checkpoint.variants[0].context,undefined);
+ assert.ok(checkpoint.variants[0].rejectedContexts.includes('The child picked a(n) _____ with red skin from the garden.'));assert.equal(checkpoint.variants[0].context,undefined);
  let generated=0;
  await buildCacheQuestionRowsForWord({user,word:{...word,context_en:filled},level:LEVEL,requiredCount:1,allowPartialCandidates:true,generationCheckpoint:checkpoint,
  generateContext:async()=>{generated++;return '';},generateDistractors:async()=>assert.fail('rejected context must be replaced before distractors')});
@@ -110,8 +110,8 @@ test('cache builder generates and uses distractors for each real stem independen
 
     assert.equal(rows.length, 2);
     assert.equal(calls.length, 2);
-    assert.equal(calls[0].context, 'The child ate an _____ after school.');
-    assert.equal(calls[1].context, 'The child packed an _____ for the long trip.');
+    assert.equal(calls[0].context, 'The child ate a(n) _____ after school.');
+    assert.equal(calls[1].context, 'The child packed a(n) _____ for the long trip.');
     assert.deepEqual(calls[1].excludedDistractors, generatedSets[0]);
 
     const distractorsFor = row => row.options

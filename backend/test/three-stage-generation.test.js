@@ -22,7 +22,7 @@ test('formal assembly follows three-stage order and translation repair reuses on
  const args={user:{id:'u'},word,level:'中学',requiredCount:1,generationCheckpoint:checkpoint,semanticAudit,requireSemanticAudit:true,
   generateContext:async()=>{assert.fail('valid saved stem must be reused');},
   generateDistractors:async()=>{calls.push('distractors');return ['pear','book','chair'];},
-  translateWords:async(words,options)=>{calls.push('glosses');assert.equal(options.context,'She picked an _____ with red skin and white flesh.');assert.equal(options.correctMeaning,'苹果');return {pear:'梨',book:'书',chair:'椅子'};},
+  translateWords:async(words,options)=>{calls.push('glosses');assert.equal(options.context,'She picked a(n) _____ with red skin and white flesh.');assert.equal(options.correctMeaning,'苹果');return {pear:'梨',book:'书',chair:'椅子'};},
   translateContext:async(s,repair)=>{calls.push('translation');repairReceived=repair;return rejectTranslation?'她摘了一个有绿色外皮和白色果肉的苹果。':'她摘了一个有红色外皮和白色果肉的苹果。';},
  };
  assert.deepEqual(await buildCacheQuestionRowsForWord(args),[]);
