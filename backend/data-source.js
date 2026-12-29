@@ -543,18 +543,55 @@ function loadSupabaseDataSource() {
     async function submitAnswers(user, testId, answers) {
         const key = `${normalizeUserKey(user)}:${testId}`;
         const previous = quizSubmitLocks.get(key) || Promise.resolve();
+        const queuedAt = Date.now();
+        let lockWaitMs = 0;
+        let coreSubmitMs = 0;
+        let rewardMs = 0;
         const task = previous
             .catch(() => {})
-            .then(() => submitAnswersOnce(user, testId, answers))
+            .then(async () => {
+                lockWaitMs = Date.now() - queuedAt;
+                const coreStartedAt = Date.now();
+                const result = await submitAnswersOnce(user, testId, answers);
+                coreSubmitMs = Date.now() - coreStartedAt;
+                return result;
+            })
             .then(async result => {
                 if (result?.gameReward?.eligible && !result.replacementRequired && typeof supabaseData.creditGameReward === 'function') {
+                    const rewardStartedAt = Date.now();
                     result.gameState = await supabaseData.creditGameReward(user, testId, result.gameReward);
+                    rewardMs = Date.now() - rewardStartedAt;
                 }
                 return result;
             });
         quizSubmitLocks.set(key, task);
         try {
-            return await task;
+            const result = await task;
+            const totalMs = Date.now() - queuedAt;
+            if (totalMs >= 5000) {
+                console.warn('[submit] submitAnswers timing', JSON.stringify({
+                    user,
+                    testId,
+                    lockWaitMs,
+                    coreSubmitMs,
+                    rewardMs,
+                    totalMs,
+                    alreadySubmitted: Boolean(result?.alreadySubmitted),
+                }));
+            }
+            return result;
+        } catch (error) {
+            console.error('[submit] submitAnswers failed', JSON.stringify({
+                user,
+                testId,
+                lockWaitMs,
+                coreSubmitMs,
+                rewardMs,
+                totalMs: Date.now() - queuedAt,
+                code: error?.code || '',
+                message: error?.message || String(error),
+            }));
+            throw error;
         } finally {
             if (quizSubmitLocks.get(key) === task) quizSubmitLocks.delete(key);
         }

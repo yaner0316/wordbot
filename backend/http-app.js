@@ -408,8 +408,9 @@ function createApp({
     }
 
     app.post('/api/submit', async (req, res) => {
+        const startedAt = Date.now();
+        const { user, testId, answers } = req.body || {};
         try {
-            const { user, testId, answers } = req.body;
             if (!user || !testId) {
                 return res.status(400).json({ error: '缺少参数' });
             }
@@ -418,11 +419,33 @@ function createApp({
             }
 
             const data = await submitAnswers(user, testId, answers);
+            const elapsedMs = Date.now() - startedAt;
+            if (elapsedMs >= 5000) {
+                console.warn('[submit] slow /api/submit', JSON.stringify({
+                    user,
+                    testId,
+                    answerCount: answers.length,
+                    elapsedMs,
+                    alreadySubmitted: Boolean(data?.alreadySubmitted),
+                    replacementRequired: Boolean(data?.replacementRequired),
+                }));
+            }
             startReviewPrebuild({ createReviewRound, user, testId, result: data });
             startWrongQuestionCachePrebuild({ prebuildWrongQuestionCache, user, testId, result: data });
             res.json(data);
         } catch (error) {
+            const elapsedMs = Date.now() - startedAt;
             const status = isClientError(error) ? 400 : 500;
+            if (status >= 500) {
+                console.error('[submit] /api/submit failed', JSON.stringify({
+                    user,
+                    testId,
+                    status,
+                    code: error?.code || '',
+                    message: error?.message || String(error),
+                    elapsedMs,
+                }), error?.stack || '');
+            }
             res.status(status).json({ error: error.message });
         }
     });
@@ -465,25 +488,47 @@ function createApp({
 
     if (typeof submitReviewRound === 'function') {
         app.post('/api/reviews/:reviewId/submit', async (req, res) => {
+            const startedAt = Date.now();
+            const reviewId = req.params.reviewId;
+            const { user, answers } = req.body || {};
             try {
-                const { user, answers } = req.body;
                 if (!user || !Array.isArray(answers)) {
                     return res.status(400).json({ error: '缺少参数' });
                 }
                 const result = await submitReviewRound({
                     userId: user,
-                    reviewId: req.params.reviewId,
+                    reviewId,
                     answers,
                 });
+                const elapsedMs = Date.now() - startedAt;
+                if (elapsedMs >= 5000) {
+                    console.warn('[submit] slow /api/reviews/:reviewId/submit', JSON.stringify({
+                        user,
+                        reviewId,
+                        answerCount: answers.length,
+                        elapsedMs,
+                    }));
+                }
                 startNextReviewPrebuild({
                     createReviewRound,
                     user,
-                    reviewId: req.params.reviewId,
+                    reviewId,
                     result,
                 });
                 res.json(result);
             } catch (error) {
+                const elapsedMs = Date.now() - startedAt;
                 const status = isClientError(error) ? 400 : 500;
+                if (status >= 500) {
+                    console.error('[submit] /api/reviews/:reviewId/submit failed', JSON.stringify({
+                        user,
+                        reviewId,
+                        status,
+                        code: error?.code || '',
+                        message: error?.message || String(error),
+                        elapsedMs,
+                    }), error?.stack || '');
+                }
                 res.status(status).json({ error: error.message });
             }
         });

@@ -1080,7 +1080,11 @@ async function submitQuizWithDataSource({
             );
             const fallbackStage = isCorrect ? 'consolidating' : 'recognized';
             const nextStatus = masteryStageToStatus(evaluation.stage || fallbackStage);
-            await dataSource.updateWordMastery(username, question.word, nextStatus, { sourceWordRecordId });
+            const userId = wordRowsByRecordId.get(sourceWordRecordId)?.user_id || wordRows[0]?.user_id || '';
+            await dataSource.updateWordMastery(username, question.word, nextStatus, {
+                sourceWordRecordId,
+                ...(userId ? { userId } : {}),
+            });
         }
         // Legacy references may resolve to the same row. Only overlap known, distinct meanings.
         const ids = updates.map(item => wordRowsByRecordId.get(item.sourceWordRecordId)?.id);

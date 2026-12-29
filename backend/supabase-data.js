@@ -317,8 +317,8 @@ async function getWordsForUser(username, level) {
     return getWordsForUserWithClient(supabase, username, level);
 }
 
-async function getWordsForUserWithClient(client, username, level) {
-    const user = await getUserByUsernameWithClient(client, username);
+async function getWordsForUserWithClient(client, username, level, options = {}) {
+    const user = await resolveOptionalPreloadedUser(client, username, options);
     if (!user) return [];
     const effectiveLevel = normalizeOptionalLearningLevel(level);
     const rows = await fetchAllRows(
@@ -533,7 +533,7 @@ async function listUserWordsWithClient(client, username, options = {}) {
     const page = Math.max(1, Number(options.page) || 1);
     const requestedStatus = String(options.status || '').trim();
     const status = requestedStatus === 'optF5P0W3O' ? 'mastered' : requestedStatus.toLowerCase();
-    const rows = await getWordsForUserWithClient(client, user.username, null);
+    const rows = await getWordsForUserWithClient(client, user.username, null, { user });
     const filtered = rows
         .filter(row => {
             const stage = normalizeMasteryStatus(row.mastery_status);
@@ -712,7 +712,23 @@ function toHistoryQuestion(row, feedback = {}, word = {}) {
 
 async function getQuizHistoryWithClient(client, username, mode = 'real') {
     const normalizedMode = normalizeAssessmentMode(mode);
-    const modeRows = (await getAssessmentsForUserWithClient(client, username))
+    const user = await getUserByUsernameWithClient(client, username);
+    if (!user) return [];
+    const rawRows = await fetchAllRows(
+        () => {
+            let query = client
+                .from('assessments')
+                .select('*')
+                .eq('user_id', user.id)
+                .in('is_correct', ['correct', 'wrong'])
+                .order('assessed_at', { ascending: true })
+                .order('id', { ascending: true });
+            if (normalizedMode === 'real') query = query.neq('is_real_assessment', false);
+            return query;
+        },
+        'getQuizHistory.assessments'
+    );
+    const modeRows = decorateAssessmentRows(rawRows, user)
         .filter(row => {
             if (!isSubmittedHistoryAssessment(row)) return false;
             const rowMode = row.assessment_kind === 'practice' ? 'practice' : getAssessmentMode(row.test_id);
@@ -996,7 +1012,7 @@ async function creditGameRewardWithClient(client, username, testId, reward) {
 async function getQuestionCacheStatusWithClient(client, username) {
     const user = await getUserByUsernameWithClient(client, username);
     if (!user) return { configured: true, total: 0, ready: 0, byLevel: {}, byRoundType: {} };
-    const [rows, wordRows, assessmentRows, displayRows] = await Promise.all([
+    const [rows, wordRows, assessmentRows, displayRows, jobRows] = await Promise.all([
         fetchAllRows(
             () => client
                 .from('question_cache')
@@ -1010,6 +1026,10 @@ async function getQuestionCacheStatusWithClient(client, username) {
         getQuizWordsForUserWithClient(client, username, undefined, { user }),
         getQuizAssessmentsForUserWithClient(client, username, { user }),
         getFormalDisplayEventsForUserWithClient(client, username, { user }),
+        fetchAllRows(
+            () => client.from('question_generation_jobs').select('id, user_id, word_id, word_version, status, reason, attempt_count, next_attempt_at, last_error_code, rejection_reasons, created_at, updated_at').eq('user_id', user.id).order('created_at', { ascending: true }),
+            'getQuestionCacheStatus.jobs'
+        ),
     ]);
     const wordsById = new Map(wordRows.map(row => [String(row.id || ''), row]));
     const statusRows = rows.map(row => toQuestionCacheStatusRecord(row, {
@@ -1047,10 +1067,6 @@ async function getQuestionCacheStatusWithClient(client, username) {
         now,
         minAgeMs: WORD_QUIZ_COOLDOWN_MS,
     });
-    const jobRows = await fetchAllRows(
-        () => client.from('question_generation_jobs').select('id, user_id, word_id, word_version, status, reason, attempt_count, next_attempt_at, last_error_code, rejection_reasons, created_at, updated_at').eq('user_id', user.id).order('created_at', { ascending: true }),
-        'getQuestionCacheStatus.jobs'
-    );
     const generation = summarizeQuestionGenerationJobs(classifyGenerationJobs(jobRows, wordRows));
     const eligibleReadyMeanings = Number(
         eligibleReadyMeaningsByLevel[normalizeLearningLevel(user.learning_level || DEFAULT_LEARNING_LEVEL)] || 0
@@ -2909,7 +2925,7 @@ function incrementCacheUsedCountWithClient(client, cacheId) {
 }
 
 async function updateWordMasteryWithClient(client, username, word, newMasteryStatus, options = {}) {
-    const user = await requireUserByUsername(client, username);
+    const user = options?.userId ? { id: options.userId, username } : await requireUserByUsername(client, username);
     const masteryStatus = normalizeMasteryStatus(newMasteryStatus);
     const rows = await resolveWordRows(client, user.id, word, options);
     const updated = [];
